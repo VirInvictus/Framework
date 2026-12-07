@@ -14,10 +14,14 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: configure + compile + stress harness
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     # Framework requires gtk4 >= 4.16 and webkitgtk-6.0 >= 2.46 (no
     # libadwaita since v0.80.0); Ubuntu runners ship gtk4 4.14, so a GTK4
     # configure aborts. Fedora carries a new-enough GTK/WebKitGTK and
