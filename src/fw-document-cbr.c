@@ -456,20 +456,22 @@ cbr_probe_dims_thread (GTask        *task,
                        gpointer      task_data,
                        GCancellable *cancellable)
 {
-  (void) task_data; (void) cancellable;
+  (void) cancellable;
   FwDocumentCbr *self = source;
 
   CbrDims *d = g_new0 (CbrDims, 1);
   d->n       = self->page_count;
-  d->start_gen = g_atomic_int_get (&self->cancel_gen);
+  d->start_gen = GPOINTER_TO_INT (task_data);
   d->widths  = g_new (double, self->page_count);
   d->heights = g_new (double, self->page_count);
   /* Seed with the open-time defaults so any entry we can't read keeps a
    * sane size. */
+  g_mutex_lock (&self->ctx_lock);
   for (int i = 0; i < self->page_count; i++) {
     d->widths[i]  = self->page_widths[i];
     d->heights[i] = self->page_heights[i];
   }
+  g_mutex_unlock (&self->ctx_lock);
 
   /* name → page index, so an archive-order walk lands dims on the right
    * (sorted) page. */
@@ -581,6 +583,7 @@ cbr_start_dims_probe (FwDocumentCbr *self)
    * cbr_close that frees entries / path) can't run until the probe
    * completes — the worker's reads of those fields stay valid. */
   GTask *task = g_task_new (self, NULL, cbr_probe_dims_done, NULL);
+  g_task_set_task_data (task, GINT_TO_POINTER (g_atomic_int_get (&self->cancel_gen)), NULL);
   g_task_run_in_thread (task, cbr_probe_dims_thread);
   g_object_unref (task);
 }

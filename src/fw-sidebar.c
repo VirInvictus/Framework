@@ -357,6 +357,8 @@ fw_sidebar_dispose (GObject *object)
   FwSidebar *self = FW_SIDEBAR (object);
   g_clear_pointer ((GtkWidget **) &self->scroll,      gtk_widget_unparent);
   g_clear_pointer ((GtkWidget **) &self->placeholder, gtk_widget_unparent);
+  g_clear_object (&self->tree_model);
+  g_clear_object (&self->root_store);
   G_OBJECT_CLASS (fw_sidebar_parent_class)->dispose (object);
 }
 

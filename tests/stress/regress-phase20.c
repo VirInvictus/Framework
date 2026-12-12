@@ -1,7 +1,7 @@
 /* regress-phase20.c — Regression net for the Phase 20 sweep
  *
- * Document-layer tests (no display, no corpus needed — the archives are
- * synthetic, built in a temp dir with libarchive's writer):
+ * The archives are synthetic, built in a temp dir with libarchive's
+ * writer. The widget lifetime checks also need a GTK display.
  *
  *   1. ComicInfo.xml metadata (Phase 20 growth): parse, archive
  *      extraction, CBR get_metadata, CBZ merge, absent-sidecar → NULL.
@@ -17,12 +17,16 @@
 #include "fw-comicinfo.h"
 #include "fw-search.h"
 #include "fw-cache.h"
+#include "fw-reflow-sidebar.h"
+#include "fw-sidebar.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <archive.h>
 #include <archive_entry.h>
 #include <string.h>
+
+static gboolean have_display;
 
 /* 2x2 red PNG (valid image for MuPDF's decoder, 76 bytes). */
 static const guint8 RED_PNG[] = {
@@ -273,6 +277,134 @@ test_search_indicator_clears (const char *dir)
   g_free (cbz);
 }
 
+static void
+wait_for_release (GWeakRef *weak)
+{
+  gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
+  for (;;) {
+    while (g_main_context_iteration (NULL, FALSE)) {}
+    g_autoptr (GObject) alive = g_weak_ref_get (weak);
+    if (!alive)
+      return;
+    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+    g_usleep (1000);
+  }
+}
+
+static void
+count_geometry_changes (FwDocument *doc G_GNUC_UNUSED, guint *count)
+{
+  (*count)++;
+}
+
+static void
+test_cbr_cancel_probe (const char *dir)
+{
+  g_autofree char *path = write_comic_zip (dir, "probe.cbr", FALSE);
+  g_autoptr (GError) error = NULL;
+  FwDocument *doc = fw_document_new_for_path (path, &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (doc);
+
+  guint changes = 0;
+  g_signal_connect (doc, "geometry-changed",
+                    G_CALLBACK (count_geometry_changes), &changes);
+  fw_document_cancel_render (doc);
+  GWeakRef weak;
+  g_weak_ref_init (&weak, doc);
+  g_object_unref (doc);
+  wait_for_release (&weak);
+  g_weak_ref_clear (&weak);
+  g_assert_cmpuint (changes, ==, 0);
+}
+
+static void
+test_search_clear_during_scan (const char *dir)
+{
+  g_autofree char *path = write_comic_zip (dir, "search.cbz", FALSE);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (FwDocument) doc = fw_document_new_for_path (path, &error);
+  g_assert_no_error (error);
+
+  for (int i = 0; i < 30; i++) {
+    FwSearch *search = fw_search_new ();
+    fw_search_set_document (search, doc);
+    fw_search_find (search, "first", 0);
+    fw_search_find (search, "replacement", 1);
+    fw_search_clear (search);
+    fw_search_set_document (search, NULL);
+    g_assert_false (fw_search_is_running (search));
+
+    GWeakRef weak;
+    g_weak_ref_init (&weak, search);
+    g_object_unref (search);
+
+    wait_for_release (&weak);
+    g_weak_ref_clear (&weak);
+  }
+}
+
+static void
+test_cache_redraw_lifetime (const char *dir)
+{
+  if (!have_display) {
+    g_test_skip ("GTK display unavailable");
+    return;
+  }
+
+  g_autofree char *path = write_comic_zip (dir, "redraw.cbz", FALSE);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (FwDocument) doc = fw_document_new_for_path (path, &error);
+  g_assert_no_error (error);
+  g_autoptr (GtkWidget) widget =
+    g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  FwCache *cache = fw_cache_new (doc, widget);
+
+  /* Leave the redraw idle pending by waiting without dispatching the
+   * main context. A ready thumbnail tells us the worker queued it. */
+  gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
+  while (!fw_cache_get_thumbnail (cache, 0, 2, 2)) {
+    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+    g_usleep (1000);
+  }
+
+  gpointer alive = cache;
+  g_object_add_weak_pointer (G_OBJECT (cache), &alive);
+  fw_cache_stop (cache);
+  g_object_unref (cache);
+  g_assert_null (alive);
+}
+
+static void
+test_sidebar_models_released (void)
+{
+  if (!have_display) {
+    g_test_skip ("GTK display unavailable");
+    return;
+  }
+
+  GtkWidget *fixed = g_object_ref_sink (GTK_WIDGET (fw_sidebar_new ()));
+  GtkWidget *fixed_scroll = gtk_widget_get_first_child (fixed);
+  GtkWidget *fixed_list = gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (fixed_scroll));
+  GtkSelectionModel *fixed_selection = gtk_list_view_get_model (GTK_LIST_VIEW (fixed_list));
+  gpointer tree = gtk_single_selection_get_model (GTK_SINGLE_SELECTION (fixed_selection));
+  gpointer root = gtk_tree_list_model_get_model (GTK_TREE_LIST_MODEL (tree));
+  g_object_add_weak_pointer (G_OBJECT (tree), &tree);
+  g_object_add_weak_pointer (G_OBJECT (root), &root);
+
+  GtkWidget *reflow = g_object_ref_sink (GTK_WIDGET (fw_reflow_sidebar_new ()));
+  GtkWidget *reflow_scroll = gtk_widget_get_first_child (reflow);
+  GtkWidget *reflow_list = gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (reflow_scroll));
+  gpointer reflow_selection = gtk_list_view_get_model (GTK_LIST_VIEW (reflow_list));
+  g_object_add_weak_pointer (G_OBJECT (reflow_selection), &reflow_selection);
+
+  g_object_unref (fixed);
+  g_object_unref (reflow);
+  g_assert_null (tree);
+  g_assert_null (root);
+  g_assert_null (reflow_selection);
+}
+
 /* ── Harness ───────────────────────────────────────────────────────── */
 
 typedef struct {
@@ -293,7 +425,7 @@ static void
 teardown (void)
 {
   const char *files[] = { "regress.cbz", "noinfo.cbz", "regress.cbr",
-                          "noinfo.cbr", "cancel.cbr", "search.cbz" };
+                          "noinfo.cbr", "cancel.cbr", "search.cbz", "redraw.cbz", "probe.cbr" };
   for (size_t i = 0; i < G_N_ELEMENTS (files); i++) {
     char *path = g_build_filename (fixture.dir, files[i], NULL);
     g_remove (path);
@@ -311,15 +443,29 @@ test_cbr_cancel_wrap (void)     { test_cbr_cancel_not_sticky (fixture.dir); }
 static void
 test_search_wrap (void)         { test_search_indicator_clears (fixture.dir); }
 
+static void
+test_search_clear_wrap (void) { test_search_clear_during_scan (fixture.dir); }
+
+static void
+test_cbr_probe_wrap (void) { test_cbr_cancel_probe (fixture.dir); }
+
+static void
+test_cache_redraw_wrap (void) { test_cache_redraw_lifetime (fixture.dir); }
+
 int
 main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
+  have_display = gtk_init_check ();
   setup ();
   g_test_add_func ("/phase20/comicinfo", test_comicinfo_wrap);
   g_test_add_func ("/phase20/cbr-metadata", test_cbr_metadata_wrap);
   g_test_add_func ("/phase20/cbr-cancel-not-sticky", test_cbr_cancel_wrap);
   g_test_add_func ("/phase20/search-indicator", test_search_wrap);
+  g_test_add_func ("/phase20/search-clear-during-scan", test_search_clear_wrap);
+  g_test_add_func ("/phase20/cbr-cancel-probe", test_cbr_probe_wrap);
+  g_test_add_func ("/phase20/cache-redraw-lifetime", test_cache_redraw_wrap);
+  g_test_add_func ("/phase20/sidebar-models-released", test_sidebar_models_released);
   int status = g_test_run ();
   teardown ();
   return status;
