@@ -3,7 +3,7 @@
  * MuPDF uses setjmp/longjmp for exception handling via fz_try/fz_catch.
  * CRITICAL RULES:
  *   - NEVER return/goto/longjmp from inside fz_try or fz_catch blocks
- *   - Variables modified in fz_try and read in fz_catch must be volatile
+ *   - Locals modified in fz_try and read after a throw must be volatile
  *   - Use fz_always for cleanup of resources allocated inside fz_try
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -140,7 +140,17 @@ static cairo_surface_t *
 render_page_direct (fz_context *ctx, fz_page *page,
                     double zoom, int rotation, fz_cookie *cookie)
 {
-  fz_rect bbox = fz_bound_page (ctx, page);
+  volatile fz_rect bbox = fz_empty_rect;
+  volatile gboolean bounded = FALSE;
+  fz_try (ctx) {
+    bbox = fz_bound_page (ctx, page);
+    bounded = TRUE;
+  }
+  fz_catch (ctx) {
+    g_warning ("MuPDF: failed to get page bounds: %s", fz_caught_message (ctx));
+  }
+  if (!bounded)
+    return NULL;
   fz_matrix m = build_transform (zoom, rotation);
   fz_rect transformed = fz_transform_rect (bbox, m);
   fz_irect pixel_rect = fz_round_rect (transformed);
@@ -165,10 +175,10 @@ render_page_direct (fz_context *ctx, fz_page *page,
     fz_translate (-transformed.x0, -transformed.y0));
 
   fz_irect pix_bbox = { .x0 = 0, .y0 = 0, .x1 = w, .y1 = h };
-  volatile fz_pixmap  *pix    = NULL;
-  volatile fz_device  *dev    = NULL;
+  fz_pixmap *volatile  pix    = NULL;
+  fz_device *volatile  dev    = NULL;
   volatile gboolean    failed = FALSE;
-  volatile const char *err    = NULL;
+  const char *volatile err    = NULL;
 
   fz_try (ctx) {
     /* Build a pixmap wrapping the cairo surface buffer. BGR + alpha=1 gives
@@ -179,17 +189,17 @@ render_page_direct (fz_context *ctx, fz_page *page,
             NULL, 1, samples);
     /* Fill with opaque white before rendering — matches zathura's behaviour
      * and avoids transparent edges on pages that don't cover the full bbox. */
-    fz_clear_pixmap_with_value (ctx, (fz_pixmap *) pix, 0xFF);
+    fz_clear_pixmap_with_value (ctx, pix, 0xFF);
 
-    dev = fz_new_draw_device (ctx, fz_identity, (fz_pixmap *) pix);
-    fz_run_page (ctx, page, (fz_device *) dev, draw_m, cookie);
-    fz_close_device (ctx, (fz_device *) dev);
+    dev = fz_new_draw_device (ctx, fz_identity, pix);
+    fz_run_page (ctx, page, dev, draw_m, cookie);
+    fz_close_device (ctx, dev);
   }
   fz_always (ctx) {
-    fz_drop_device (ctx, (fz_device *) dev);
+    fz_drop_device (ctx, dev);
     /* Drop the pixmap — it doesn't own the samples buffer (we passed it in)
      * so this just frees the pixmap struct, not the cairo buffer. */
-    fz_drop_pixmap (ctx, (fz_pixmap *) pix);
+    fz_drop_pixmap (ctx, pix);
   }
   fz_catch (ctx) {
     /* Don't `return` from inside fz_catch — that walks past the
@@ -199,7 +209,7 @@ render_page_direct (fz_context *ctx, fz_page *page,
     err    = fz_caught_message (ctx);
   }
   if (failed) {
-    g_warning ("MuPDF: render failed: %s", err ? (const char *) err : "(unknown)");
+    g_warning ("MuPDF: render failed: %s", err ? err : "(unknown)");
     cairo_surface_destroy (surface);
     return NULL;
   }
@@ -279,7 +289,7 @@ pdf_open (FwDocument *doc, const char *path, GError **error)
   fz_set_error_callback (ctx, pdf_error_handler, NULL);
 
   volatile int failed = 0;
-  const char *errmsg = NULL;
+  const char *volatile errmsg = NULL;
 
   fz_try (ctx) {
     fz_register_document_handlers (ctx);
@@ -379,6 +389,7 @@ pdf_open (FwDocument *doc, const char *path, GError **error)
     self->page_widths[i]  = 612.0;
     self->page_heights[i] = 792.0;
 
+    fz_page *volatile pg = NULL;
     fz_try (ctx) {
       if (pdoc) {
         /* Fast path: read MediaBox directly from page dict */
@@ -390,12 +401,15 @@ pdf_open (FwDocument *doc, const char *path, GError **error)
         self->page_heights[i] = (double) (mediabox.y1 - mediabox.y0);
       } else {
         /* Fallback for non-PDF (shouldn't hit this path) */
-        fz_page *pg = fz_load_page (ctx, self->doc, i);
+        pg = fz_load_page (ctx, self->doc, i);
         fz_rect bounds = fz_bound_page (ctx, pg);
         self->page_widths[i]  = (double) (bounds.x1 - bounds.x0);
         self->page_heights[i] = (double) (bounds.y1 - bounds.y0);
-        fz_drop_page (ctx, pg);
       }
+    }
+    fz_always (ctx) {
+      if (pg)
+        fz_drop_page (ctx, pg);
     }
     fz_catch (ctx) {
       /* keep fallback values */
@@ -517,6 +531,9 @@ pdf_render_page (FwDocument *doc, int page, double zoom, int rotation)
   cairo_surface_t *surface = NULL;
   FW_TRACE_PDF ("render_page start: page=%d zoom=%.2f rot=%d", page, zoom, rotation);
 
+  if (self->n_render <= 0)
+    return NULL;
+
   /* Comic pages carry a per-page height-normalization factor (see
    * pdf_open); fold it into the zoom so the texture matches the
    * normalized layout size get_page_size reports. */
@@ -535,7 +552,7 @@ pdf_render_page (FwDocument *doc, int page, double zoom, int rotation)
 
   g_mutex_lock (lock);
 
-  volatile fz_page *pg = NULL;
+  fz_page *volatile pg = NULL;
   fz_try (ctx) {
     pg = fz_load_page (ctx, pdf, page);
   }
@@ -556,14 +573,14 @@ pdf_render_page (FwDocument *doc, int page, double zoom, int rotation)
     g_mutex_unlock (&self->cookies_lock);
 
     /* Direct render into a fresh cairo surface — zero pixel copying. */
-    surface = render_page_direct (ctx, (fz_page *) pg, zoom, rotation, &cookie);
+    surface = render_page_direct (ctx, pg, zoom, rotation, &cookie);
 
     g_mutex_lock (&self->cookies_lock);
     self->active_cookies[slot] = NULL;
     g_mutex_unlock (&self->cookies_lock);
 
     fz_try (ctx) {
-      fz_drop_page (ctx, (fz_page *) pg);
+      fz_drop_page (ctx, pg);
     }
     fz_catch (ctx) {
       /* best-effort drop */
@@ -579,51 +596,43 @@ pdf_render_page (FwDocument *doc, int page, double zoom, int rotation)
 
 /* ── TOC extraction ───────────────────────────────────────────────── */
 
-static FwTocNode *
-outline_to_toc (fz_context *ctx, fz_document *doc, fz_outline *outline)
-{
-  if (!outline)
-    return NULL;
+#define FW_PDF_MAX_TOC_DEPTH 64
 
-  FwTocNode *first = NULL;
-  FwTocNode *prev  = NULL;
+static void
+outline_to_toc (fz_context *ctx, fz_document *doc, fz_outline *outline,
+                guint depth, FwTocNode *volatile *next)
+{
+  if (depth >= FW_PDF_MAX_TOC_DEPTH)
+    return;
 
   for (fz_outline *ol = outline; ol; ol = ol->next) {
-    int dest_page = -1;
-
-    if (ol->page.page >= 0) {
-      dest_page = ol->page.page;
-    } else if (ol->uri) {
+    int dest_page = ol->page.page;
+    if (dest_page < 0 && ol->uri) {
       fz_location loc = fz_resolve_link (ctx, doc, ol->uri, NULL, NULL);
       dest_page = loc.page;
     }
 
     FwTocNode *node = fw_toc_node_new (ol->title ? ol->title : "", dest_page);
-    node->children = outline_to_toc (ctx, doc, ol->down);
-
-    if (prev)
-      prev->next = node;
-    else
-      first = node;
-
-    prev = node;
+    /* Link each node first so the caller can free a partial tree if
+     * MuPDF throws while resolving a later destination. */
+    *next = node;
+    outline_to_toc (ctx, doc, ol->down, depth + 1, &node->children);
+    next = &node->next;
   }
-
-  return first;
 }
 
 static FwTocNode *
 pdf_get_toc (FwDocument *doc)
 {
   FwDocumentPdf *self = FW_DOCUMENT_PDF (doc);
-  FwTocNode *result = NULL;
-  fz_outline *outline = NULL;
+  FwTocNode *volatile result = NULL;
+  fz_outline *volatile outline = NULL;
 
   g_mutex_lock (&self->lock);
 
   fz_try (self->ctx) {
     outline = fz_load_outline (self->ctx, self->doc);
-    result = outline_to_toc (self->ctx, self->doc, outline);
+    outline_to_toc (self->ctx, self->doc, outline, 0, &result);
   }
   fz_always (self->ctx) {
     fz_drop_outline (self->ctx, outline);
@@ -631,6 +640,8 @@ pdf_get_toc (FwDocument *doc)
   fz_catch (self->ctx) {
     g_warning ("MuPDF: failed to load TOC: %s",
                fz_caught_message (self->ctx));
+    fw_toc_node_free (result);
+    result = NULL;
   }
 
   g_mutex_unlock (&self->lock);
@@ -722,34 +733,34 @@ pdf_get_or_extract_stext (FwDocumentPdf *self, int page)
     return cached->stext;
   }
 
-  volatile fz_page *pg = NULL;
-  volatile fz_stext_page *stext = NULL;
+  fz_page *volatile pg = NULL;
+  fz_stext_page *volatile stext = NULL;
 
   fz_try (self->ctx) {
     pg = fz_load_page (self->ctx, self->doc, page);
-    stext = fz_new_stext_page_from_page (self->ctx, (fz_page *) pg, NULL);
+    stext = fz_new_stext_page_from_page (self->ctx, pg, NULL);
   }
   fz_always (self->ctx) {
-    if (pg) fz_drop_page (self->ctx, (fz_page *) pg);
+    if (pg) fz_drop_page (self->ctx, pg);
   }
   fz_catch (self->ctx) {
     g_warning ("MuPDF: stext extraction failed on page %d: %s",
                page, fz_caught_message (self->ctx));
     if (stext) {
-      fz_drop_stext_page (self->ctx, (fz_stext_page *) stext);
+      fz_drop_stext_page (self->ctx, stext);
       stext = NULL;
     }
   }
 
   if (stext) {
     StextEntry *e = g_new (StextEntry, 1);
-    e->stext          = (fz_stext_page *) stext;
+    e->stext          = stext;
     e->last_access_us = g_get_monotonic_time ();
     g_hash_table_insert (self->stext_cache, GINT_TO_POINTER (page), e);
     stext_cache_evict_excess (self);
   }
 
-  return (fz_stext_page *) stext;
+  return stext;
 }
 
 static GArray *
@@ -798,7 +809,7 @@ pdf_get_text (FwDocument *doc, int page,
               double x0, double y0, double x1, double y1)
 {
   FwDocumentPdf *self = FW_DOCUMENT_PDF (doc);
-  char *result = NULL;
+  char *volatile result = NULL;
 
   g_mutex_lock (&self->lock);
 
@@ -836,7 +847,7 @@ pdf_select_at (FwDocument *doc, int page, double x, double y,
                double *out_x1, double *out_y1)
 {
   FwDocumentPdf *self = FW_DOCUMENT_PDF (doc);
-  gboolean ok = FALSE;
+  volatile gboolean ok = FALSE;
 
   /* MuPDF's snap mode constants. fz_snap_selection takes both endpoints
    * by reference and returns a quad covering the snapped region. With
@@ -947,7 +958,7 @@ pdf_get_content_bbox (FwDocument *doc, int page,
    * quad-derived bbox. Image blocks are skipped (margin-crop is for
    * trimming text-doc whitespace; pages that are pure images would
    * need a per-pixel detector, out of scope here). */
-  fz_rect bbox = fz_empty_rect;
+  volatile fz_rect bbox = fz_empty_rect;
   fz_try (self->ctx) {
     for (fz_stext_block *block = stext->first_block; block; block = block->next) {
       if (block->type != FZ_STEXT_BLOCK_TEXT) continue;
@@ -987,8 +998,8 @@ pdf_get_links (FwDocument *doc, int page)
   FwDocumentPdf *self = FW_DOCUMENT_PDF (doc);
   GArray *links = g_array_new (FALSE, FALSE, sizeof (FwLink *));
   g_array_set_clear_func (links, (GDestroyNotify) fw_link_free_indirect);
-  fz_page *pg = NULL;
-  fz_link *fz_links = NULL;
+  fz_page *volatile pg = NULL;
+  fz_link *volatile fz_links = NULL;
 
   g_mutex_lock (&self->lock);
 
@@ -1132,7 +1143,7 @@ pdf_get_attachments (FwDocument *doc)
   fz_try (self->ctx) {
     int n = pdf_xref_len (self->ctx, pdoc);
     for (int i = 1; i < n; i++) {
-      pdf_obj *obj = NULL;
+      pdf_obj *volatile obj = NULL;
       fz_try (self->ctx) {
         obj = pdf_load_object (self->ctx, pdoc, i);
         if (obj && pdf_is_embedded_file (self->ctx, obj)) {
@@ -1186,10 +1197,10 @@ pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
     return FALSE;
   }
 
-  pdf_obj    *obj = NULL;
-  fz_buffer  *buf = NULL;
+  pdf_obj *volatile obj = NULL;
+  fz_buffer *volatile buf = NULL;
   volatile gboolean ok = FALSE;
-  const char *errmsg = NULL;
+  const char *volatile errmsg = NULL;
 
   fz_try (self->ctx) {
     obj = pdf_load_object (self->ctx, pdoc, xref_idx);

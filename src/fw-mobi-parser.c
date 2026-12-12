@@ -523,7 +523,7 @@ parse_indx_record_body (const guchar *rec, gsize rec_len,
                         guint num_ctrl_bytes,
                         GPtrArray *entries_out)
 {
-  if (rec_len < 24 || memcmp (rec, "INDX", 4) != 0) return;
+  if (rec_len < 28 || memcmp (rec, "INDX", 4) != 0) return;
   /* INDX_HEADER fields we need:
    *   idxt:       offset 20
    *   numRecords: offset 24
@@ -531,9 +531,12 @@ parse_indx_record_body (const guchar *rec, gsize rec_len,
   guint32 idxt        = read_be32 (rec + 20);
   guint32 num_records = read_be32 (rec + 24);
 
-  for (guint32 j = 0; j < num_records; j++) {
-    gsize off_off = idxt + 4 + 2 * j;
-    if (off_off + 2 > rec_len) break;
+  if (idxt > rec_len - 4)
+    return;
+  gsize offsets = (gsize) idxt + 4;
+  gsize entries = MIN ((gsize) num_records, (rec_len - offsets) / 2);
+  for (gsize j = 0; j < entries; j++) {
+    gsize off_off = offsets + 2 * j;
     guint16 entry_off = read_be16 (rec + off_off);
     if (entry_off >= rec_len) continue;
 
@@ -541,14 +544,15 @@ parse_indx_record_body (const guchar *rec, gsize rec_len,
      * bytes, then tag-value bytes. */
     guchar name_len = rec[entry_off];
     gsize  name_start = entry_off + 1;
-    if (name_start + name_len > rec_len) continue;
+    gsize start_pos = name_start + name_len;
+    if (start_pos > rec_len || num_ctrl_bytes > rec_len - start_pos)
+      continue;
 
     IndxEntry *e = g_new0 (IndxEntry, 1);
     e->name = g_strndup ((const char *) rec + name_start, name_len);
     e->tag_map = g_hash_table_new_full (g_direct_hash, g_direct_equal,
                                         NULL, (GDestroyNotify) g_array_unref);
 
-    gsize start_pos     = name_start + name_len;
     gsize ctrl_byte_idx = 0;
     gsize pos           = start_pos + num_ctrl_bytes;
 
@@ -644,10 +648,8 @@ parse_indx (const guchar *data, gsize raw_len,
   guint32 num_records = read_be32 (data + off + 24);
   /* num_cncx at 0x34 — not used here (TOC-only). */
 
-  /* gsize arithmetic: hdr_length is file-controlled and the 32-bit sum
-   * wraps for values ≥ 0xFFFFFFF4, passing this check and feeding the
-   * TAGX probe a wild pointer. */
-  if ((gsize) hdr_length + 12 > len) return NULL;
+  /* Check against remaining bytes before computing the TAGX address. */
+  if (hdr_length > len - 12) return NULL;
 
   /* TAGX section starts at indx.length, has its own header
    * (magic 'TAGX', length at 4, num_control_bytes at 8). */
@@ -847,7 +849,7 @@ read_cncx (const guchar *data, gsize raw_len, const gsize *roff,
                                             NULL, g_free);
   guint32 base = 0;
   for (guint32 i = 0; i < num_cncx; i++) {
-    guint32 ri = indx_index + num_records + 1 + i;
+    guint64 ri = (guint64) indx_index + num_records + 1 + i;
     if (ri >= record_count) break;
     gsize r_off = roff[ri];
     gsize r_len = roff[ri + 1] - r_off;
@@ -939,6 +941,14 @@ build_kf8_toc (const guchar *data, gsize raw_len, const gsize *roff,
 
 /* ── Top-level open ───────────────────────────────────────────── */
 
+/* Invalid relative references map to the first out-of-range index. */
+static guint32
+absolute_record_index (guint32 start, guint32 relative, guint16 record_count)
+{
+  guint64 absolute = (guint64) start + relative;
+  return absolute < record_count ? (guint32) absolute : record_count;
+}
+
 FwMobiParsed *
 fw_mobi_parse (const char *path, GError **error)
 {
@@ -990,9 +1000,9 @@ fw_mobi_parse (const char *path, GError **error)
   }
 
   /* PalmDocHeader at start of record 0; MobiHeader at +16. */
-  gsize r0     = roff[0];
-  gsize r0_end = roff[1];
-  if (r0 + 16 > r0_end) {
+  gsize r0 = roff[0];
+  gsize r0_len = roff[1] - r0;
+  if (r0_len < 16) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                  "mobi: record 0 too short");
     return NULL;
@@ -1023,10 +1033,9 @@ fw_mobi_parse (const char *path, GError **error)
    * magic (offset 0 of MOBI header = byte 16 of record 0). Either
    * convention works as long as we're consistent — here we follow
    * foliate. */
-  if (r0 + 16 + 4 > r0_end ||
-      memcmp (data + r0 + 16, "MOBI", 4) != 0) {
+  if (r0_len < 40 || memcmp (data + r0 + 16, "MOBI", 4) != 0) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                 "mobi: missing MOBI magic");
+                 "mobi: missing or truncated MOBI header");
     return NULL;
   }
   guint32 mobi_hdr_len = read_be32 (data + r0 + 20);  /* length */
@@ -1048,18 +1057,19 @@ fw_mobi_parse (const char *path, GError **error)
   guint32 kf8_boundary = 0xFFFFFFFF;
 
   /* Pre-read EXTH 121 if available so we can detect combo files. */
-  guint32 exth_flag_pre = (r0 + 132 <= r0_end) ? read_be32 (data + r0 + 128) : 0;
-  if (!is_kf8 && (exth_flag_pre & 0x40)) {
-    gsize ex = r0 + mobi_hdr_len + 16;
-    if (ex + 12 <= r0_end && memcmp (data + ex, "EXTH", 4) == 0) {
-      guint32 cnt = read_be32 (data + ex + 8);
+  guint32 exth_flag_pre = (r0_len >= 132) ? read_be32 (data + r0 + 128) : 0;
+  if (!is_kf8 && (exth_flag_pre & 0x40) && mobi_hdr_len <= r0_len - 28) {
+    gsize ex = (gsize) mobi_hdr_len + 16;
+    const guchar *header = data + r0;
+    if (memcmp (header + ex, "EXTH", 4) == 0) {
+      guint32 cnt = read_be32 (header + ex + 8);
       gsize p = ex + 12;
-      for (guint32 i = 0; i < cnt && p + 8 <= r0_end; i++) {
-        guint32 code = read_be32 (data + p);
-        guint32 ln   = read_be32 (data + p + 4);
-        if (ln < 8 || p + ln > r0_end) break;
+      for (guint32 i = 0; i < cnt && r0_len - p >= 8; i++) {
+        guint32 code = read_be32 (header + p);
+        guint32 ln   = read_be32 (header + p + 4);
+        if (ln < 8 || ln > r0_len - p) break;
         if (code == 121 && ln == 12) {
-          kf8_boundary = read_be32 (data + p + 8);
+          kf8_boundary = read_be32 (header + p + 8);
           break;
         }
         p += ln;
@@ -1076,12 +1086,11 @@ fw_mobi_parse (const char *path, GError **error)
   /* Re-base to the KF8 boundary record if it's a combo file. */
   if (kf8_boundary != 0xFFFFFFFF && kf8_boundary < record_count) {
     kf8_start = kf8_boundary;
-    r0     = roff[kf8_boundary];
-    r0_end = roff[kf8_boundary + 1];
-    if (r0 + 16 + 4 > r0_end ||
-        memcmp (data + r0 + 16, "MOBI", 4) != 0) {
+    r0 = roff[kf8_boundary];
+    r0_len = roff[kf8_boundary + 1] - r0;
+    if (r0_len < 40 || memcmp (data + r0 + 16, "MOBI", 4) != 0) {
       g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                   "mobi: KF8 boundary record has no MOBI header");
+                   "mobi: KF8 boundary record has no complete MOBI header");
       return NULL;
     }
     /* Re-read PalmDoc + MobiHeader fields from the new record 0. */
@@ -1108,7 +1117,7 @@ fw_mobi_parse (const char *path, GError **error)
 
   /* trailingFlags: foliate [240, 4]. */
   guint32 trailing_flags = 0;
-  if (r0 + 244 <= r0_end)
+  if (r0_len >= 244)
     trailing_flags = read_be32 (data + r0 + 240);
 
   /* HuffDic table refs: foliate MOBI_HEADER huffcdic [112,4],
@@ -1116,14 +1125,14 @@ fw_mobi_parse (const char *path, GError **error)
    * record indices. Built only if compression == 17480. */
   HuffCdic *huff = NULL;
   if (compression == 17480) {
-    guint32 huff_rel    = (r0 + 116 <= r0_end) ? read_be32 (data + r0 + 112) : 0;
-    guint32 num_huffcdic = (r0 + 120 <= r0_end) ? read_be32 (data + r0 + 116) : 0;
+    guint32 huff_rel    = (r0_len >= 116) ? read_be32 (data + r0 + 112) : 0;
+    guint32 num_huffcdic = (r0_len >= 120) ? read_be32 (data + r0 + 116) : 0;
     if (huff_rel == 0 || num_huffcdic == 0) {
       g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
                    "mobi: HuffDic compression but huffcdic refs missing");
       return NULL;
     }
-    guint32 huff_abs = kf8_start + huff_rel;
+    guint32 huff_abs = absolute_record_index (kf8_start, huff_rel, record_count);
     huff = huffcdic_build (data, raw_len, roff, record_count,
                            huff_abs, num_huffcdic, error);
     if (!huff)
@@ -1132,52 +1141,45 @@ fw_mobi_parse (const char *path, GError **error)
 
   /* resourceStart: foliate [108, 4]. KF8-relative; add kf8_start to
    * get an absolute file record index. */
-  guint32 resource_start_rel = (r0 + 112 <= r0_end)
+  guint32 resource_start_rel = (r0_len >= 112)
                                  ? read_be32 (data + r0 + 108) : 0xffffffff;
-  guint32 resource_start = (resource_start_rel != 0xffffffff)
-                             ? kf8_start + resource_start_rel : 0xffffffff;
+  guint32 resource_start = absolute_record_index (kf8_start, resource_start_rel,
+                                                   record_count);
 
   /* KF8 SKEL / FRAG indexes (foliate KF8_HEADER offsets 252 / 248).
    * Both are KF8-relative record indices. */
-  guint32 kf8_frag = (is_kf8 && r0 + 252 <= r0_end)
+  guint32 kf8_frag = (is_kf8 && r0_len >= 252)
                       ? read_be32 (data + r0 + 248) : 0xffffffff;
-  guint32 kf8_skel = (is_kf8 && r0 + 256 <= r0_end)
+  guint32 kf8_skel = (is_kf8 && r0_len >= 256)
                       ? read_be32 (data + r0 + 252) : 0xffffffff;
   /* KF8 NCX index (foliate MOBI_HEADER `indx` offset 244). KF8-relative. */
-  guint32 kf8_ncx  = (is_kf8 && r0 + 248 <= r0_end)
+  guint32 kf8_ncx  = (is_kf8 && r0_len >= 248)
                       ? read_be32 (data + r0 + 244) : 0xffffffff;
   /* KF8 FDST index (foliate KF8_HEADER `fdst` offset 192). KF8-relative.
    * The FDST record maps the flow boundaries — flow 0 is text, flows 1+
    * are publisher CSS / SVG. Feeds extract_kf8_flows below. */
-  guint32 kf8_fdst = (is_kf8 && r0 + 196 <= r0_end)
+  guint32 kf8_fdst = (is_kf8 && r0_len >= 196)
                       ? read_be32 (data + r0 + 192) : 0xffffffff;
 
   /* EXTH (gated by exthFlag, bit 0x40). foliate exthFlag offset = 128. */
   char *meta_title = NULL, *meta_author = NULL;
   char *meta_publisher = NULL, *meta_language = NULL;
   guint32 cover_offset = 0xffffffff;
-  guint32 exth_flag = (r0 + 132 <= r0_end) ? read_be32 (data + r0 + 128) : 0;
-  if (exth_flag & 0x40) {
-    /* foliate: getEXTH(buf.slice(mobi.length + 16), encoding).
-     * mobi.length is the header_length (byte 20). +16 for the
-     * preceding PalmDocHeader = absolute offset from record 0. */
-    gsize exth_off = r0 + mobi_hdr_len + 16;
-    if (exth_off + 12 <= r0_end) {
-      walk_exth (data + exth_off, r0_end - exth_off,
-                 &meta_title, &meta_author,
-                 &meta_publisher, &meta_language,
-                 &cover_offset);
-    }
+  guint32 exth_flag = (r0_len >= 132) ? read_be32 (data + r0 + 128) : 0;
+  if ((exth_flag & 0x40) && mobi_hdr_len <= r0_len - 28) {
+    gsize exth_off = (gsize) mobi_hdr_len + 16;
+    walk_exth (data + r0 + exth_off, r0_len - exth_off,
+               &meta_title, &meta_author, &meta_publisher, &meta_language,
+               &cover_offset);
   }
   /* Title fallback: MobiHeader.titleOffset/Length. foliate offsets
    * 84 and 88 (record-0-relative). */
-  if (!meta_title && r0 + 92 <= r0_end) {
+  if (!meta_title && r0_len >= 92) {
     guint32 t_off = read_be32 (data + r0 + 84);
     guint32 t_len = read_be32 (data + r0 + 88);
     /* titleOffset is record-0-relative in foliate's getStruct. */
-    gsize abs_off = r0 + t_off;
-    if (t_len > 0 && t_len < 1024 && abs_off + t_len <= r0_end)
-      meta_title = g_strndup ((const char *) data + abs_off, t_len);
+    if (t_len > 0 && t_len < 1024 && t_off <= r0_len && t_len <= r0_len - t_off)
+      meta_title = g_strndup ((const char *) data + r0 + t_off, t_len);
   }
 
   /* Decompress text records 1..text_records, applying
@@ -1239,18 +1241,15 @@ fw_mobi_parse (const char *path, GError **error)
    * decompressed stream now, before the SKEL+FRAG splice rewrites
    * `body`. FDST offsets index this pre-splice concatenation. */
   GPtrArray *kf8_flows = NULL;
-  if (is_kf8 && kf8_fdst != 0xffffffff
-      && kf8_fdst + kf8_start < record_count)
+  guint32 fdst_record = absolute_record_index (kf8_start, kf8_fdst, record_count);
+  guint32 skel_record = absolute_record_index (kf8_start, kf8_skel, record_count);
+  guint32 frag_record = absolute_record_index (kf8_start, kf8_frag, record_count);
+  if (is_kf8 && fdst_record < record_count)
     kf8_flows = extract_kf8_flows (data, raw_len, roff, record_count,
-                                   kf8_start + kf8_fdst,
-                                   body->str, body->len);
-  if (is_kf8 &&
-      kf8_skel != 0xFFFFFFFF && kf8_skel + kf8_start < record_count &&
-      kf8_frag != 0xFFFFFFFF && kf8_frag + kf8_start < record_count) {
-    GPtrArray *skel = parse_indx (data, raw_len, roff, record_count,
-                                   kf8_start + kf8_skel);
-    GPtrArray *frag = parse_indx (data, raw_len, roff, record_count,
-                                   kf8_start + kf8_frag);
+                                   fdst_record, body->str, body->len);
+  if (is_kf8 && skel_record < record_count && frag_record < record_count) {
+    GPtrArray *skel = parse_indx (data, raw_len, roff, record_count, skel_record);
+    GPtrArray *frag = parse_indx (data, raw_len, roff, record_count, frag_record);
     if (skel && frag) {
       g_autoptr (GArray) frag_offsets =
         g_array_new (FALSE, FALSE, sizeof (guint32));
@@ -1264,10 +1263,10 @@ fw_mobi_parse (const char *path, GError **error)
        * when the body isn't re-encoded below. KF8 is normally UTF-8, so
        * skip TOC extraction on the rare cp1252 KF8 rather than ship
        * shifted anchors. */
-      if (kf8_ncx != 0xFFFFFFFF && kf8_start + kf8_ncx < record_count
-          && text_enc != 1252)
+      guint32 ncx_record = absolute_record_index (kf8_start, kf8_ncx, record_count);
+      if (ncx_record < record_count && text_enc != 1252)
         kf8_toc = build_kf8_toc (data, raw_len, roff, record_count,
-                                 kf8_start + kf8_ncx, frag_offsets);
+                                 ncx_record, frag_offsets);
       /* Export the fragment table for in-body kindle:pos link
        * resolution — valid under the same no-re-encode condition. */
       if (text_enc != 1252)
@@ -1315,7 +1314,7 @@ fw_mobi_parse (const char *path, GError **error)
                            g_free, (GDestroyNotify) g_bytes_unref);
   guint cover_recindex = 0;
 
-  if (resource_start != 0xffffffff && resource_start < record_count) {
+  if (resource_start < record_count) {
     /* MOBI image records have 1-based indices. record at
      * (resource_start + 0) is recindex 1. */
     guint32 last = record_count;

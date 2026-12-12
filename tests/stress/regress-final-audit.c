@@ -22,6 +22,7 @@
  */
 
 #include "fw-document.h"
+#include "fw-document-pdf.h"
 #include "fw-mobi-parser.h"
 #include "corpus-root.h"
 
@@ -634,6 +635,98 @@ test_mobi_indx_fixed_count (const char *dir)
   g_free (path);
 }
 
+static void
+test_mobi_header_stays_in_record (const char *dir)
+{
+  g_autoptr (GString) header = g_string_new (NULL);
+  s_be16 (header, 1);         /* uncompressed */
+  s_pad (header, 6);
+  s_be16 (header, 1);         /* one text record */
+  s_pad (header, 6);
+  g_string_append (header, "MOBI");
+  s_be32 (header, 24);
+  s_be32 (header, 2);         /* book */
+  s_be32 (header, 65001);     /* UTF-8 */
+  s_be32 (header, 1);
+  s_be32 (header, 6);         /* KF7 */
+  g_assert_cmpuint (header->len, ==, 40);
+
+  g_autofree char *path = g_build_filename (dir, "header.mobi", NULL);
+  const gsize lengths[] = { header->len, 20, 39 };
+  for (guint i = 0; i < G_N_ELEMENTS (lengths); i++) {
+    gsize length = lengths[i];
+    g_autoptr (GString) file = g_string_new (NULL);
+    s_pad (file, 60);
+    g_string_append (file, "BOOKMOBI");
+    s_pad (file, 8);
+    s_be16 (file, 2);
+    s_be32 (file, 94);
+    s_be32 (file, 1);
+    s_be32 (file, 94 + length);
+    s_be32 (file, 2);
+    g_string_append_len (file, header->str, length);
+    g_string_append (file, "<p>Regular text in the next record.</p>");
+
+    g_autoptr (GError) error = NULL;
+    g_assert_true (g_file_set_contents (path, file->str, file->len, &error));
+    g_assert_no_error (error);
+    FwMobiParsed *parsed = fw_mobi_parse (path, &error);
+    if (length == header->len) {
+      g_assert_no_error (error);
+      g_assert_nonnull (parsed);
+      fw_mobi_parsed_free (parsed);
+    } else {
+      /* The file has more bytes, but the parser must honor the
+       * logical boundary before reading any fixed header fields. */
+      g_assert_null (parsed);
+      g_assert_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
+    }
+  }
+}
+
+static void
+test_pdf_unopened_render (void)
+{
+  g_autoptr (FwDocumentPdf) doc = fw_document_pdf_new ();
+  g_assert_null (fw_document_render_page (FW_DOCUMENT (doc), 0, 1.0, 0));
+}
+
+static void
+test_wide_toc_cleanup (void)
+{
+  FwTocNode *head = NULL;
+  FwTocNode **next = &head;
+  for (int i = 0; i < 100000; i++) {
+    *next = fw_toc_node_new ("Section", i);
+    next = &(*next)->next;
+  }
+  fw_toc_node_free (head);
+}
+
+static void
+test_djvu_search_case_mapping (void)
+{
+  g_autofree char *root = fw_test_corpus_root ();
+  g_autofree char *path = g_build_filename (root, "on-growth-and-form.djvu", NULL);
+  if (!g_file_test (path, G_FILE_TEST_EXISTS)) {
+    g_test_skip ("corpus .testfiles/on-growth-and-form.djvu not populated");
+    return;
+  }
+
+  g_autoptr (FwDocument) doc = open_doc (path);
+  g_autoptr (GArray) empty = fw_document_search (doc, "", 0);
+  g_assert_cmpuint (empty->len, ==, 0);
+
+  guint found = 0;
+  for (int page = 0; page < MIN (fw_document_get_page_count (doc), 20); page++) {
+    g_autoptr (GArray) ascii = fw_document_search (doc, "k", page);
+    g_autoptr (GArray) kelvin = fw_document_search (doc, "\u212a", page);
+    g_assert_cmpuint (kelvin->len, ==, ascii->len);
+    found += ascii->len;
+  }
+  g_assert_cmpuint (found, >, 0);
+}
+
 /* ── Harness ───────────────────────────────────────────────────────── */
 
 typedef struct {
@@ -654,7 +747,7 @@ static void
 teardown (void)
 {
   const char *files[] = { "longinfo.pdf", "shortinfo.pdf", "indx-loop.azw3",
-                          "indx-count.azw3" };
+                          "indx-count.azw3", "header.mobi" };
   for (size_t i = 0; i < G_N_ELEMENTS (files); i++) {
     char *path = g_build_filename (fixture.dir, files[i], NULL);
     g_remove (path);
@@ -672,6 +765,9 @@ test_mobi_wrap (void)       { test_mobi_indx_zero_len (fixture.dir); }
 static void
 test_mobi_count_wrap (void) { test_mobi_indx_fixed_count (fixture.dir); }
 
+static void
+test_mobi_header_wrap (void) { test_mobi_header_stays_in_record (fixture.dir); }
+
 int
 main (int argc, char **argv)
 {
@@ -682,6 +778,10 @@ main (int argc, char **argv)
   g_test_add_func ("/final-audit/djvu-locked-queries", test_djvu_wrap);
   g_test_add_func ("/final-audit/mobi-indx-zero-len", test_mobi_wrap);
   g_test_add_func ("/final-audit/mobi-indx-fixed-count", test_mobi_count_wrap);
+  g_test_add_func ("/final-audit/mobi-header-record-boundary", test_mobi_header_wrap);
+  g_test_add_func ("/final-audit/pdf-unopened-render", test_pdf_unopened_render);
+  g_test_add_func ("/final-audit/wide-toc-cleanup", test_wide_toc_cleanup);
+  g_test_add_func ("/final-audit/djvu-search-case-mapping", test_djvu_search_case_mapping);
   int status = g_test_run ();
   teardown ();
   return status;

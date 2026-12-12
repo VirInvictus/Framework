@@ -206,7 +206,7 @@ djvu_open (FwDocument *doc, const char *path, GError **error)
     self->page_widths[i]  = 612.0;  /* fallback: US Letter */
     self->page_heights[i] = 792.0;
 
-    ddjvu_pageinfo_t info;
+    ddjvu_pageinfo_t info = {0};
     ddjvu_status_t status = ddjvu_document_get_pageinfo (self->djvu_doc,
                                                           i, &info);
     if (status == DDJVU_JOB_OK) {
@@ -280,8 +280,13 @@ djvu_apply_rotation (cairo_surface_t *surface, int w, int h, int rotation)
 
   cairo_surface_t *rotated =
     cairo_image_surface_create (CAIRO_FORMAT_ARGB32, rw, rh);
-  cairo_t *cr = cairo_create (rotated);
+  if (cairo_surface_status (rotated) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy (rotated);
+    cairo_surface_destroy (surface);
+    return NULL;
+  }
 
+  cairo_t *cr = cairo_create (rotated);
   if (rotation == 90) {
     cairo_translate (cr, rw, 0);
   } else if (rotation == 180) {
@@ -292,9 +297,13 @@ djvu_apply_rotation (cairo_surface_t *surface, int w, int h, int rotation)
   cairo_rotate (cr, rotation * G_PI / 180.0);
   cairo_set_source_surface (cr, surface, 0, 0);
   cairo_paint (cr);
+  cairo_status_t status = cairo_status (cr);
   cairo_destroy (cr);
-
   cairo_surface_destroy (surface);
+  if (status != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy (rotated);
+    return NULL;
+  }
   return rotated;
 }
 
@@ -515,6 +524,9 @@ djvu_search (FwDocument *doc, const char *text, int page)
   FwDocumentDjvu *self = FW_DOCUMENT_DJVU (doc);
   GArray *hits = g_array_new (FALSE, FALSE, sizeof (FwSearchHit));
 
+  if (!text || !*text || !g_utf8_validate (text, -1, NULL))
+    return hits;
+
   /* Cancel beat — return whatever we have if a search was cancelled.
    * Without this, fw-search's per-page worker has no way to bail
    * mid-document on a slow DjVu file (single-mutex backend, slow
@@ -523,9 +535,8 @@ djvu_search (FwDocument *doc, const char *text, int page)
    * page's decode short-circuits before doing the work. */
   gint start_gen = g_atomic_int_get (&self->cancel_gen);
 
-  /* The lock covers the pagetext fetch, the walk into `buf`, the
-   * pageinfo probes in the hit loop, and the miniexp release; see the
-   * threading note in the file header. */
+  /* The lock covers the pagetext fetch, the walk into buf, the
+   * pageinfo probe, and the miniexp release. */
   g_mutex_lock (&self->render_lock);
 
   miniexp_t page_text = ddjvu_document_get_pagetext (self->djvu_doc,
@@ -547,35 +558,27 @@ djvu_search (FwDocument *doc, const char *text, int page)
   collect_text_from_sexpr (page_text, buf, 0);
   ddjvu_miniexp_release (self->djvu_doc, page_text);
 
-  /* Simple case-insensitive search for hit count */
-  const char *haystack = buf->str;
-  const char *needle = text;
-  size_t needle_len = strlen (needle);
+  /* Without word coordinates, report a hit covering the whole page. */
+  double width, height;
+  djvu_get_page_size (doc, page, &width, &height);
+  ddjvu_pageinfo_t info = {0};
+  if (ddjvu_document_get_pageinfo (self->djvu_doc, page, &info) == DDJVU_JOB_OK) {
+    double dpi = info.dpi > 0 ? info.dpi : 300.0;
+    width = info.width * 72.0 / dpi;
+    height = info.height * 72.0 / dpi;
+  }
+  g_mutex_unlock (&self->render_lock);
 
-  char *haystack_lower = g_utf8_strdown (haystack, -1);
-  char *needle_lower = g_utf8_strdown (needle, -1);
+  g_autofree char *haystack_lower = g_utf8_strdown (buf->str, -1);
+  g_autofree char *needle_lower = g_utf8_strdown (text, -1);
+  size_t needle_len = strlen (needle_lower);
   const char *p = haystack_lower;
-  while ((p = strstr (p, needle_lower)) != NULL) {
-    /* Without proper coordinate mapping, report page-level hit */
-    ddjvu_pageinfo_t info;
-    ddjvu_document_get_pageinfo (self->djvu_doc, page, &info);
-    double dpi = (double) info.dpi;
-    if (dpi <= 0) dpi = 300.0;
-
-    FwSearchHit hit = {
-      .page = page,
-      .x0 = 0, .y0 = 0,
-      .x1 = (double) info.width * 72.0 / dpi,
-      .y1 = (double) info.height * 72.0 / dpi,
-    };
+  FwSearchHit hit = { .page = page, .x1 = width, .y1 = height };
+  while (needle_len && (p = strstr (p, needle_lower)) != NULL) {
     g_array_append_val (hits, hit);
     p += needle_len;
   }
 
-  g_mutex_unlock (&self->render_lock);
-
-  g_free (haystack_lower);
-  g_free (needle_lower);
   g_string_free (buf, TRUE);
   return hits;
 }
@@ -606,7 +609,7 @@ djvu_get_text (FwDocument *doc, int page,
   gboolean all = (x1 <= x0 || y1 <= y0);
   int qx0 = 0, qy0 = 0, qx1 = 0, qy1 = 0;
   if (!all) {
-    ddjvu_pageinfo_t info;
+    ddjvu_pageinfo_t info = {0};
     if (ddjvu_document_get_pageinfo (self->djvu_doc, page, &info) == DDJVU_JOB_OK
         && info.dpi > 0 && info.height > 0) {
       double scale = (double) info.dpi / 72.0;   /* points → pixels */
@@ -649,6 +652,14 @@ djvu_get_links (FwDocument *doc, int page)
     return links;
   }
 
+  ddjvu_pageinfo_t info = {0};
+  if (ddjvu_document_get_pageinfo (self->djvu_doc, page, &info) != DDJVU_JOB_OK) {
+    ddjvu_miniexp_release (self->djvu_doc, annotations);
+    g_mutex_unlock (&self->render_lock);
+    return links;
+  }
+  double scale = 72.0 / (info.dpi > 0 ? info.dpi : 300.0);
+
   /* DjVu page annotations can contain maparea entries with links.
    * Walk the s-expression for (maparea url comment area) entries. */
   for (miniexp_t item = annotations; miniexp_consp (item);
@@ -680,23 +691,23 @@ djvu_get_links (FwDocument *doc, int page)
         strcmp (miniexp_to_name (area_type), "rect") != 0)
       continue;
 
-    int coords[4] = {0, 0, 0, 0};  /* a short (rect ...) leaves the tail at 0 */
+    int coords[4];
     miniexp_t rest = miniexp_cdr (area_exp);
-    for (int i = 0; i < 4 && miniexp_consp (rest); i++) {
-      coords[i] = miniexp_to_int (miniexp_car (rest));
-      rest = miniexp_cdr (rest);
+    guint coordinate = 0;
+    for (; coordinate < G_N_ELEMENTS (coords) && miniexp_consp (rest);
+         coordinate++, rest = miniexp_cdr (rest)) {
+      miniexp_t value = miniexp_car (rest);
+      if (!miniexp_numberp (value))
+        break;
+      coords[coordinate] = miniexp_to_int (value);
     }
-
-    ddjvu_pageinfo_t info;
-    ddjvu_document_get_pageinfo (self->djvu_doc, page, &info);
-    double dpi = (double) info.dpi;
-    if (dpi <= 0) dpi = 300.0;
-    double scale = 72.0 / dpi;
+    if (coordinate != G_N_ELEMENTS (coords))
+      continue;
 
     double lx0 = coords[0] * scale;
     double ly0 = coords[1] * scale;
-    double lx1 = (coords[0] + coords[2]) * scale;
-    double ly1 = (coords[1] + coords[3]) * scale;
+    double lx1 = ((double) coords[0] + coords[2]) * scale;
+    double ly1 = ((double) coords[1] + coords[3]) * scale;
 
     FwLink *link;
     if (url[0] == '#') {
