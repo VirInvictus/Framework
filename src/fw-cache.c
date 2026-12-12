@@ -85,7 +85,7 @@ typedef struct {
 } ParsedEntry;
 
 typedef struct {
-  FwCache *cache;   /* weak — job checks if cache is still alive */
+  FwCache *cache;   /* borrowed until the pool is drained in dispose */
   int      page;
   double   zoom;
   int      rotation;
@@ -130,7 +130,7 @@ struct _FwCache {
   GtkWidget     *view_widget;  /* owned ref for scheduling redraws */
 
   gboolean       stopping;     /* TRUE once dispose begins — blocks new jobs */
-  gboolean       redraw_scheduled; /* a coalesced redraw idle is already queued */
+  GSource       *redraw_source; /* owned, protected by lock */
 
   /* Bytes-aware Tier 2 cap (Phase 11 Tier 1). Replaces the v1.3.3 fixed
    * 30-page eviction bound — page-count caps mis-fit by orders of
@@ -289,41 +289,29 @@ cache_entry_job_done (CacheEntry *entry)
 
 /* ── Redraw helper ───────────────────────────────────────────────── */
 
-/* Called on the main thread via g_idle_add. Holds a ref on the cache so
- * it stays alive until the idle fires (which therefore always runs
- * before dispose); clears the coalescing flag, then queues a draw on the
- * view widget if it's still realized. The widget may already be
- * disposed/unrealized during a document swap — check before touching it. */
 static gboolean
-safe_queue_draw (gpointer user_data)
+queue_view_draw (gpointer user_data)
 {
-  FwCache *self = user_data;
-
-  g_mutex_lock (&self->lock);
-  self->redraw_scheduled = FALSE;
-  GtkWidget *widget = self->view_widget;
-  if (widget) g_object_ref (widget);   /* keep alive past the unlock */
-  g_mutex_unlock (&self->lock);
-
-  if (widget) {
-    if (GTK_IS_WIDGET (widget) && gtk_widget_get_parent (widget) != NULL)
-      gtk_widget_queue_draw (widget);
-    g_object_unref (widget);
-  }
-  g_object_unref (self);
+  GtkWidget *widget = user_data;
+  if (gtk_widget_get_parent (widget))
+    gtk_widget_queue_draw (widget);
   return G_SOURCE_REMOVE;
 }
 
-/* Queue a coalesced main-thread redraw. Caller holds self->lock. A render
- * burst (e.g. 14 pages at open) would otherwise schedule one idle source
- * per stored page; the redraw_scheduled flag collapses them to one. */
+/* Caller holds self->lock. The idle owns the widget only: a worker must
+ * never take a cache reference while the main thread may be disposing it. */
 static void
 schedule_redraw (FwCache *self)
 {
-  if (!self->view_widget || self->redraw_scheduled)
+  if (self->stopping || !self->view_widget)
     return;
-  self->redraw_scheduled = TRUE;
-  g_idle_add (safe_queue_draw, g_object_ref (self));
+  if (self->redraw_source && !g_source_is_destroyed (self->redraw_source))
+    return;
+  g_clear_pointer (&self->redraw_source, g_source_unref);
+  self->redraw_source = g_idle_source_new ();
+  g_source_set_callback (self->redraw_source, queue_view_draw,
+                         g_object_ref (self->view_widget), g_object_unref);
+  g_source_attach (self->redraw_source, NULL);
 }
 
 /* ── Thread pool worker ───────────────────────────────────────────── */
@@ -400,10 +388,8 @@ thumb_worker (gpointer data, gpointer user_data)
 
   g_mutex_lock (&self->lock);
   ThumbEntry *te = g_hash_table_lookup (self->thumbs, GINT_TO_POINTER (job->page));
-  if (!te) {
-    /* Defensive: no ThumbEntry exists for this page (dispose ordering
-     * does not actually produce this), so there is nothing to attach
-     * the surface to. */
+  if (self->stopping || !te) {
+    if (te) te->rendering = FALSE;
     if (surface) cairo_surface_destroy (surface);
     g_mutex_unlock (&self->lock);
     g_free (job);
@@ -538,6 +524,15 @@ render_worker (gpointer data, gpointer user_data)
 
   /* Store result */
   g_mutex_lock (&self->lock);
+
+  if (self->stopping) {
+    CacheEntry *entry = g_hash_table_lookup (self->pages, GINT_TO_POINTER (job->page));
+    if (entry) cache_entry_job_done (entry);
+    g_clear_pointer (&surface, cairo_surface_destroy);
+    g_mutex_unlock (&self->lock);
+    g_free (job);
+    return;
+  }
 
   /* If the render returned NULL because cancel_gen was bumped during
    * the render (PDF fz_cookie abort, CBR/DjVu cancel_gen bump), treat it
@@ -1059,14 +1054,23 @@ fw_cache_stop (FwCache *self)
 
   FW_TRACE_CACHE ("stop%s", "");
   g_mutex_lock (&self->lock);
+  if (self->stopping) {
+    g_mutex_unlock (&self->lock);
+    return;
+  }
   self->stopping = TRUE;
   self->cancel_gen++;  /* invalidate all pending jobs */
+  if (self->redraw_source) {
+    g_source_destroy (self->redraw_source);
+    g_clear_pointer (&self->redraw_source, g_source_unref);
+  }
   g_mutex_unlock (&self->lock);
 
   /* Tell the backend to bail out of any in-progress render (e.g. DjVu
    * page decode).  Without this, g_thread_pool_free blocks the main
    * thread until the decode finishes — potentially seconds. */
-  fw_document_cancel_render (self->document);
+  if (self->document)
+    fw_document_cancel_render (self->document);
 }
 
 /* ── GObject boilerplate ──────────────────────────────────────────── */

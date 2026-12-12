@@ -143,7 +143,6 @@ struct _FwWindow {
    * that we don't intercept scroll events; this is the single point of
    * truth for the kinetic toggle. */
   GSettings            *settings;
-  gulong                settings_kinetic_handler;
 
   /* Auto-resize for spreads. When the active row's pixel width is
    * wider than the current window content, request a window resize so
@@ -2113,7 +2112,7 @@ fw_window_constructed (GObject *object)
     gtk_scrolled_window_set_kinetic_scrolling (
       self->scroll,
       g_settings_get_boolean (self->settings, "kinetic-scrolling"));
-    self->settings_kinetic_handler = g_signal_connect (
+    g_signal_connect (
       self->settings, "changed::kinetic-scrolling",
       G_CALLBACK (on_kinetic_setting_changed), self);
 
@@ -2128,8 +2127,10 @@ fw_window_constructed (GObject *object)
     for (gsize i = 0; i < G_N_ELEMENTS (style_keys); i++)
       g_signal_connect (self->settings, style_keys[i],
                         G_CALLBACK (on_reading_style_changed), self);
-    g_signal_connect (fw_theme_get_default (), "notify::dark",
-                      G_CALLBACK (on_reading_dark_changed), self);
+    FwTheme *theme = fw_theme_get_default ();
+    if (theme)
+      g_signal_connect (theme, "notify::dark",
+                        G_CALLBACK (on_reading_dark_changed), self);
   }
 
   /* ── Arrow key scrolling & Ctrl+Scroll zoom ── */
@@ -2445,7 +2446,10 @@ fw_window_close_active_document (FwWindow *self)
     fw_cache_stop (self->cache);
     g_clear_object (&self->cache);
   }
+  if (self->document)
+    g_signal_handlers_disconnect_by_data (self->document, self);
   g_clear_object (&self->document);
+  fw_search_set_document (self->search, NULL);
 
   if (self->webview && self->reflow_via_webview) {
     /* Clear the WebView's content and drop the image/resource-table
@@ -2764,8 +2768,8 @@ fw_window_open_file (FwWindow *self, const char *path)
   fw_view_set_document (self->view, self->document, self->cache);
 
   /* Some backends (CBR) refine their page sizes after open via a
-   * background probe. Relayout and re-fit when that lands. Connected on
-   * the document, which is freed on close, so the handler dies with it. */
+   * background probe. Relayout and re-fit when that lands. Disconnect
+   * on close because the probe may keep the document alive. */
   g_signal_connect (self->document, "geometry-changed",
                     G_CALLBACK (on_doc_geometry_changed), self);
 
@@ -2890,10 +2894,11 @@ fw_window_dispose (GObject *object)
     self->resize_recompute_id = 0;
   }
 
+  FwTheme *theme = fw_theme_get_default ();
+  if (theme)
+    g_signal_handlers_disconnect_by_data (theme, self);
   if (self->settings) {
-    if (self->settings_kinetic_handler)
-      g_signal_handler_disconnect (self->settings, self->settings_kinetic_handler);
-    self->settings_kinetic_handler = 0;
+    g_signal_handlers_disconnect_by_data (self->settings, self);
     g_clear_object (&self->settings);
   }
 
@@ -2904,7 +2909,11 @@ fw_window_dispose (GObject *object)
     fw_view_set_search (self->view, NULL);
     fw_view_set_document (self->view, NULL, NULL);
   }
-  g_clear_object (&self->search);
+  if (self->search) {
+    g_signal_handlers_disconnect_by_data (self->search, self);
+    fw_search_set_document (self->search, NULL);
+    g_clear_object (&self->search);
+  }
 
   if (self->cache) {
     FW_TRACE_MEM ("window dispose: stopping cache=%p", (void *) self->cache);
@@ -2914,6 +2923,8 @@ fw_window_dispose (GObject *object)
   FW_TRACE_MEM ("window dispose: clearing doc=%p path='%s'",
                 (void *) self->document,
                 self->file_path ? self->file_path : "(null)");
+  if (self->document)
+    g_signal_handlers_disconnect_by_data (self->document, self);
   g_clear_object (&self->document);
   g_clear_object (&self->reflow_doc);
   g_clear_pointer (&self->file_path, g_free);

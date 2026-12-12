@@ -102,6 +102,11 @@
        release changes something a reader would notice. Never list a version
        that has not shipped. -->
   <releases>
+    <release version="1.0.4" date="2026-12-12">
+      <description>
+        <p>Fixes crashes and stale callbacks when closing or switching documents, and releases table of contents models when a window closes.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-09-13">
       <description>
         <p>First stable release. Framework opens PDF, DjVu, every common comic archive, XPS, and five ebook formats with real reflow, themes, and typography, backed by a velocity-driven render cache that keeps thousand-page documents smooth. This release marks the milestone; the Flatpak and AppStream metadata are complete, and the app runs plain GTK4 under its own stylesheet with no GNOME dependency.</p>

@@ -24,21 +24,18 @@ struct _FwSearch {
   GArray       *hits;           /* FwSearchHit[] across all pages */
   int           current;        /* index into hits, or -1 */
 
-  /* Worker state — read/written only from the main thread. The worker
-   * thread reads `query`, `start_page`, and `generation` (atomic).
+  /* The main thread owns the worker handle. The worker reads its own
+   * query and start page and checks the shared atomic generation.
    * Cancellation works by bumping `generation`; the worker compares
    * its captured generation against the live one and bails when they
    * differ. */
   GThread      *worker;
-  char         *query;          /* owned, set before worker starts */
-  int           start_page;
-  guint         finish_idle_id; /* main-loop id for the finalize idle */
 
   /* Generation counter — incremented on every find()/clear()/
    * set_document() so any still-pending idle messages from the
    * previous scan are dropped, AND any still-running worker thread
    * recognizes itself as superseded and bails. */
-  guint         generation;
+  gint          generation;
 };
 
 enum {
@@ -78,15 +75,14 @@ hit_message_apply (gpointer data)
   HitMessage *msg = data;
   FwSearch   *self = msg->search;
 
-  if (msg->generation != self->generation)
+  if (msg->generation != (guint) g_atomic_int_get (&self->generation))
     return G_SOURCE_REMOVE;       /* stale — a newer search has started */
 
   if (msg->finished) {
-    self->finish_idle_id = 0;
     /* The scan completed on its own; drop the main thread's thread
      * handle so fw_search_is_running() stops reporting a finished scan
      * as in-flight (the "Searching…" indicator never cleared).
-     * stop_worker_locked() only runs when a scan is superseded, so
+     * detach_worker() only runs when a scan is superseded, so
      * without this the worker field outlived the worker. */
     if (self->worker) {
       g_thread_unref (self->worker);
@@ -132,8 +128,8 @@ post_finished (FwSearch *self, guint generation)
   msg->page       = -1;
   msg->page_hits  = NULL;
   msg->finished   = TRUE;
-  self->finish_idle_id = g_idle_add_full (
-    G_PRIORITY_DEFAULT_IDLE, hit_message_apply, msg, hit_message_free);
+  g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
+                   hit_message_apply, msg, hit_message_free);
 }
 
 typedef struct {
@@ -173,7 +169,7 @@ search_worker (gpointer data)
    * had the side effect of stalling the UI on a slow DjVu first
    * page. */
   for (int i = 0; i < total; i++) {
-    if (g_atomic_int_get ((const gint *) &self->generation) != (gint) ctx->generation)
+    if ((guint) g_atomic_int_get (&self->generation) != ctx->generation)
       break;
 
     int page = (start + i) % total;
@@ -187,7 +183,7 @@ search_worker (gpointer data)
   }
 
 out:
-  if (g_atomic_int_get ((const gint *) &self->generation) == (gint) ctx->generation)
+  if ((guint) g_atomic_int_get (&self->generation) == ctx->generation)
     post_finished (self, ctx->generation);
 
   g_free (ctx->query);
@@ -206,7 +202,7 @@ fw_search_new (void)
 }
 
 static void
-stop_worker_locked (FwSearch *self)
+detach_worker (FwSearch *self)
 {
   /* Detach (don't join) — worker observes the bumped generation on its
    * next iteration and exits on its own. Joining the worker on the
@@ -225,17 +221,12 @@ fw_search_set_document (FwSearch *self, FwDocument *document)
 {
   g_return_if_fail (FW_IS_SEARCH (self));
 
-  stop_worker_locked (self);
-  self->generation++;
-  if (self->finish_idle_id) {
-    g_source_remove (self->finish_idle_id);
-    self->finish_idle_id = 0;
-  }
+  g_atomic_int_inc (&self->generation);
+  detach_worker (self);
 
   g_set_object (&self->document, document);
   g_array_set_size (self->hits, 0);
   self->current = -1;
-  g_clear_pointer (&self->query, g_free);
 }
 
 void
@@ -243,17 +234,12 @@ fw_search_clear (FwSearch *self)
 {
   g_return_if_fail (FW_IS_SEARCH (self));
 
-  stop_worker_locked (self);
-  self->generation++;
-  if (self->finish_idle_id) {
-    g_source_remove (self->finish_idle_id);
-    self->finish_idle_id = 0;
-  }
+  g_atomic_int_inc (&self->generation);
+  detach_worker (self);
 
   gboolean had_hits = self->hits->len > 0;
   g_array_set_size (self->hits, 0);
   self->current = -1;
-  g_clear_pointer (&self->query, g_free);
 
   if (had_hits) {
     g_signal_emit (self, signals[SIGNAL_HITS_CHANGED], 0);
@@ -267,30 +253,24 @@ fw_search_find (FwSearch *self, const char *text, int start_page)
   g_return_if_fail (FW_IS_SEARCH (self));
 
   /* Stop any in-flight scan and reset state. */
-  stop_worker_locked (self);
-  self->generation++;
-  if (self->finish_idle_id) {
-    g_source_remove (self->finish_idle_id);
-    self->finish_idle_id = 0;
-  }
+  guint generation = (guint) g_atomic_int_add (&self->generation, 1) + 1;
+  detach_worker (self);
 
   g_array_set_size (self->hits, 0);
   self->current = -1;
-  g_clear_pointer (&self->query, g_free);
   g_signal_emit (self, signals[SIGNAL_HITS_CHANGED], 0);
   g_signal_emit (self, signals[SIGNAL_CURRENT_CHANGED], 0);
 
-  if (!self->document || !text || !text[0])
+  if (!self->document || !text || !text[0] ||
+      generation != (guint) g_atomic_int_get (&self->generation))
     return;
-
-  self->query = g_strdup (text);
 
   WorkerCtx *ctx = g_new0 (WorkerCtx, 1);
   ctx->search     = g_object_ref (self);
   ctx->document   = g_object_ref (self->document);
   ctx->query      = g_strdup (text);
   ctx->start_page = start_page;
-  ctx->generation = self->generation;
+  ctx->generation = generation;
 
   self->worker = g_thread_new ("fw-search", search_worker, ctx);
 }
@@ -369,11 +349,8 @@ fw_search_dispose (GObject *object)
 {
   FwSearch *self = FW_SEARCH (object);
 
-  stop_worker_locked (self);
-  if (self->finish_idle_id) {
-    g_source_remove (self->finish_idle_id);
-    self->finish_idle_id = 0;
-  }
+  g_atomic_int_inc (&self->generation);
+  detach_worker (self);
   g_clear_object (&self->document);
   G_OBJECT_CLASS (fw_search_parent_class)->dispose (object);
 }
@@ -382,7 +359,6 @@ static void
 fw_search_finalize (GObject *object)
 {
   FwSearch *self = FW_SEARCH (object);
-  g_clear_pointer (&self->query, g_free);
   if (self->hits)
     g_array_unref (self->hits);
   G_OBJECT_CLASS (fw_search_parent_class)->finalize (object);

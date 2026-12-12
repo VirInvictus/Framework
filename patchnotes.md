@@ -2,6 +2,14 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.4 (2026-12-12): Make rendering and search teardown safe
+
+### Fixed
+
+* Render and thumbnail workers discard late results when the cache stops. A pending redraw no longer keeps the cache alive (#9).
+* Rapidly clearing or replacing a search discards messages from the old scan, and a completed scan clears the search indicator (#10).
+* Closing or switching documents disconnects stale callbacks. Comic geometry probes honor cancellation from the moment they are queued, and both table of contents sidebars release their models on close (#14).
+
 ## v1.0.3 (2026-11-17)
 
 *The tracker-reconciliation release: the one genuinely open defect from the 2026-11-13 ring audit's move of the 2026-09-12 wave-4 findings to GitHub (issue #3) is fixed, with a regression test that fails without the guard. Issue #4's five thread/lifetime defects were verified against the tree and closed as already shipped in v1.0.1; no code change rides them. No new features.*

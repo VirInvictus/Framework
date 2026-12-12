@@ -52,7 +52,9 @@ Registered tests: `stress-scrub`, `stress-zoom-storm`,
 `stress-search-cache`, `stress-multidoc`, `stress-corpus-soak`,
 `stress-reflow`, `regress-phase20` (pins the Phase 20 fixes: CBR
 cancel-generation semantics, the search-indicator clear, and the
-ComicInfo paths, against synthetic in-memory comic archives),
+ComicInfo paths, against synthetic comic archives. It also covers search
+cancellation and comic probe cancellation. The redraw and sidebar
+teardown checks need a GTK display and are skipped without one),
 `regress-final-audit` (pins the 2026-09-13 final-audit fixes and their
 tracker follow-up: the PDF metadata clamp, the DjVu lock discipline,
 the MOBI INDX zero-length guard, and the MOBI INDX fixed-count guard

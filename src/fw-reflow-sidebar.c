@@ -99,6 +99,7 @@ fw_reflow_sidebar_dispose (GObject *object)
     child = next;
   }
   self->toc_model = NULL;
+  g_clear_object (&self->selection);
 
   G_OBJECT_CLASS (fw_reflow_sidebar_parent_class)->dispose (object);
 }
