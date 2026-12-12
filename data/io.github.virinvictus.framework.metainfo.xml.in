@@ -102,6 +102,11 @@
        release changes something a reader would notice. Never list a version
        that has not shipped. -->
   <releases>
+    <release version="1.0.5" date="2026-12-12">
+      <description>
+        <p>Fixes DjVu search and improves how Framework handles incomplete ebook data and problematic PDF outlines.</p>
+      </description>
+    </release>
     <release version="1.0.4" date="2026-12-12">
       <description>
         <p>Fixes crashes and stale callbacks when closing or switching documents, and releases table of contents models when a window closes.</p>

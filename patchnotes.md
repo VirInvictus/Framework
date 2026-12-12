@@ -2,6 +2,14 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.5 (2026-12-12): Harden DjVu, MOBI and PDF parsing
+
+### Fixed
+
+* DjVu searches handle empty queries and Unicode case changes. Search and links use verified geometry, and rotation discards failed Cairo surfaces (#11).
+* MOBI and AZW3 headers are checked against their record boundaries, and index references are checked before they can select an unrelated record (#12).
+* PDF exception cleanup preserves owned resources. Outline conversion limits nesting, wide tables of contents release without recursing over siblings, and render requests before opening a document return safely (#15).
+
 ## v1.0.4 (2026-12-12): Make rendering and search teardown safe
 
 ### Fixed

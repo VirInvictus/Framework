@@ -70,6 +70,8 @@ Framework uses a backend abstraction layer to support multiple document formats 
 
 **libarchive backend (`fw-document-cbr.c`).** Links against `libarchive` (BSD-licensed; no `libunrar` licensing trap). Handles CBR archives (and any RAR/7z/tar of images by virtue of libarchive's format support). Render path: extract entry bytes → `fz_new_image_from_buffer` → `fz_fill_image` into a draw device wrapping the cairo surface buffer (the same v1.6 zero-copy pattern). Single mutex per archive: libarchive readers can't be safely shared across threads, and the streaming-RAR cost makes per-render archive opens dominate anyway.
 
+**Document backend guards.** DjVu search returns no hits for empty or invalid queries and reports whole-page geometry when word coordinates are unavailable. PDF outline conversion caps nesting at 64 levels, and rendering before a document is open returns no surface. MOBI and AZW3 readers validate header fields within their containing records and discard record references outside the document.
+
 **Backend selection.** The window first checks `fw_reflow_path_is_supported` (EPUB / MOBI / AZW3 / FB2 / TXT / Markdown); those open through the WebKit **reflow** pipeline (§2.2) and only fall back to MuPDF if the reflow parser refuses the file (EPUB / MOBI / AZW3 / FB2 only: TXT and Markdown have no MuPDF fallback). Otherwise the fixed-layout factory picks by extension: `.pdf` / `.cbz` / `.cb7` / `.cbt` / `.xps` / `.oxps` → MuPDF; `.djvu` / `.djv` → DjVuLibre; `.cbr` → libarchive.
 
 ### 2.2 Reflow pipeline (WebKitGTK, Phase 17)

@@ -26,13 +26,13 @@ fw_toc_node_new (const char *title, int page)
 void
 fw_toc_node_free (FwTocNode *node)
 {
-  if (!node)
-    return;
-
-  fw_toc_node_free (node->children);
-  fw_toc_node_free (node->next);
-  g_free (node->title);
-  g_free (node);
+  while (node) {
+    FwTocNode *next = node->next;
+    fw_toc_node_free (node->children);
+    g_free (node->title);
+    g_free (node);
+    node = next;
+  }
 }
 
 /* ── Link helpers ─────────────────────────────────────────────────── */
