@@ -2,6 +2,13 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.9 (2026-12-18): Make the stress harness fail loudly and cover reflow formats
+
+### Fixed
+
+* **Corpus-gated stress tests fail loudly instead of passing silently.** `stress-multidoc` counted neither open failures nor a zero-document run (an empty directory reached a green PASS under the RSS cap), and `stress-corpus-soak` passed when every sample was missing. Both now fail with a clear message when nothing opened, and a present-but-broken document is a failure rather than a skip. The three argv-driven targets (`stress-scrub`, `stress-zoom-storm`, `stress-search-cache`) resolve the canonical sample from `$FW_TEST_CORPUS_ROOT` at runtime per invocation (the Meson registration no longer freezes the path at configure time, so overriding the root without reconfiguring genuinely works), `stress-scrub` and `stress-zoom-storm` assert that at least one page holds a real rendered texture after settle, and `bench-render`'s documented no-argument corpus fallback now exists (#7).
+* **The reflow formats gained synthetic coverage, and `stress-reflow` runs on CI.** New corpus-free fixtures pin the TXT backend's encodings (plain UTF-8, UTF-16LE/BE unwrap, Latin-1 fallback), paragraph splitting, and inert escaping of literal script tags; the FB2 backend's metadata, section/title walking, image pipeline (`<image l:href>` over decoded `<binary>` bytes), and script-scheme href guard, bare and zipped; and the negative paths (empty file, missing file, unsupported extension each behave well). `stress-reflow` joined CI's test line, where its corpus samples skip cleanly and its synthetic sections carry the value (#8).
+
 ## v1.0.8 (2026-12-18): Fix scroll damping, layout geometry, and state restore
 
 ### Fixed

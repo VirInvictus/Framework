@@ -317,6 +317,386 @@ check_policy (gboolean got, gboolean want, const char *what)
   return 0;
 }
 
+/* ── TXT backend formats (synthetic, corpus-free) ─────────────────── *
+ *
+ * The TXT reflow backend handles UTF-8 (with or without BOM), UTF-16LE
+ * /BE (BOM-driven unwrap), and a Latin-1 fallback; paragraphs split on
+ * blank lines and plain text is HTML-escaped (a literal <script> in a
+ * .txt must stay inert text). None of this had any test before v1.0.9. */
+
+static guint8 *
+txt_utf16 (const char *utf8, gboolean big_endian, gsize *out_len)
+{
+  glong src_len = (glong) strlen (utf8);
+  GError *err = NULL;
+  g_autofree char *converted = g_convert (utf8, src_len,
+                                          big_endian ? "UTF-16BE"
+                                                     : "UTF-16LE",
+                                          "UTF-8", NULL, out_len, &err);
+  g_assert_no_error (err);
+  gsize out = *out_len;
+  guint8 *buf = g_malloc (out + 2);
+  buf[0] = big_endian ? 0xFE : 0xFF;
+  buf[1] = big_endian ? 0xFF : 0xFE;
+  memcpy (buf + 2, converted, out);
+  *out_len = out + 2;
+  return buf;
+}
+
+static int
+expect_true (gboolean cond, const char *what)
+{
+  if (!cond) {
+    fprintf (stderr, "  FAIL %s\n", what);
+    return 1;
+  }
+  return 0;
+}
+
+static int
+count_substrings (const char *haystack, const char *needle)
+{
+  int n = 0;
+  const char *p = haystack;
+  gsize nl = strlen (needle);
+  while ((p = strstr (p, needle)) != NULL) {
+    n++;
+    p += nl;
+  }
+  return n;
+}
+
+static int
+produce_and_check (const char *path, const char *label,
+                   const char *const *needles_absent,
+                   const char *const *needles_present,
+                   const char *min_paragraph_marker)
+{
+  g_autoptr (GError) error = NULL;
+  FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+  char *html = NULL;
+  GHashTable *images = NULL;
+  if (!doc ||
+      !fw_reflow_document_produce_html (doc, label, &html, &images,
+                                        &error)) {
+    fprintf (stderr, "  FAIL %s: open/produce_html: %s\n",
+             label, error ? error->message : "(null)");
+    if (doc) g_object_unref (doc);
+    g_free (html);
+    if (images) g_hash_table_unref (images);
+    return 1;
+  }
+  int fail = 0;
+  g_autofree char *low = g_ascii_strdown (html, -1);
+  for (gsize i = 0; needles_absent && needles_absent[i]; i++) {
+    g_autofree char *low_needle = g_ascii_strdown (needles_absent[i], -1);
+    fail += check_absent (low, low_needle, label);
+  }
+  for (gsize i = 0; needles_present && needles_present[i]; i++) {
+    g_autofree char *low_needle =
+      g_ascii_strdown (needles_present[i], -1);
+    if (!strstr (low, low_needle)) {
+      fprintf (stderr, "  FAIL %s: expected '%s' in output\n",
+               label, needles_present[i]);
+      fail++;
+    }
+  }
+  if (min_paragraph_marker &&
+      count_substrings (low, min_paragraph_marker) < 2) {
+    fprintf (stderr, "  FAIL %s: expected >= 2 '%s' elements\n",
+             label, min_paragraph_marker);
+    fail++;
+  }
+  if (fail) {
+    /* Debug affordance: keep the failing output for eyeballing. */
+    g_autofree char *dump = g_strdup_printf ("/tmp/fw-fail-%s.html", label);
+    g_file_set_contents (dump, html, -1, NULL);
+    fprintf (stderr, "  (dumped output to %s)\n", dump);
+  }
+  g_free (html);
+  if (images) g_hash_table_unref (images);
+  g_object_unref (doc);
+  printf ("  %s (synthetic): %s\n", label, fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
+static int
+test_txt_formats (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-txt-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL txt: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  int fail = 0;
+
+  /* Plain UTF-8: two paragraphs, a literal script tag as text. */
+  {
+    static const char CONTENT[] =
+      "First paragraph with real prose.\n"
+      "\n"
+      "Second paragraph mentions <script>alert(40)</script> plainly.\n";
+    g_autofree char *path = g_build_filename (dir, "plain.txt", NULL);
+    g_file_set_contents (path, CONTENT, -1, NULL);
+    /* The literal script tag must survive only as escaped, inert text
+     * (NOHTML-style escaping is the TXT backend's defense), so a raw
+     * "<script" element must be absent while the prose is present. The
+     * escaped payload itself ("alert(40)") legitimately remains as
+     * visible text, same rule as the Markdown fixture. */
+    static const char *const absent[] = { "<script", NULL };
+    static const char *const present[] = {
+      "first paragraph", "second paragraph", NULL,
+    };
+    fail += produce_and_check (path, "txt-utf8", absent, present, "<p>");
+  }
+
+  /* UTF-16LE with BOM. */
+  {
+    gsize len = 0;
+    g_autofree guint8 *bytes = txt_utf16 ("Utf sixteen lead text", FALSE,
+                                          &len);
+    g_autofree char *path = g_build_filename (dir, "utf16le.txt", NULL);
+    g_file_set_contents (path, (const char *) bytes, (gssize) len, NULL);
+    static const char *const present[] = { "utf sixteen lead text", NULL };
+    fail += produce_and_check (path, "txt-utf16le", NULL, present, NULL);
+  }
+
+  /* UTF-16BE with BOM. */
+  {
+    gsize len = 0;
+    g_autofree guint8 *bytes = txt_utf16 ("Utf sixteen big text", TRUE,
+                                         &len);
+    g_autofree char *path = g_build_filename (dir, "utf16be.txt", NULL);
+    g_file_set_contents (path, (const char *) bytes, (gssize) len, NULL);
+    static const char *const present[] = { "utf sixteen big text", NULL };
+    fail += produce_and_check (path, "txt-utf16be", NULL, present, NULL);
+  }
+
+  /* Latin-1 fallback: 0xE9 is 'é' in Latin-1 and never valid UTF-8. */
+  {
+    static const char CONTENT[] =
+      "A caf\xe9 paragraph in latin one. One more sentence to keep the "
+      "decoder honest.";
+    g_autofree char *path = g_build_filename (dir, "latin1.txt", NULL);
+    g_file_set_contents (path, CONTENT, -1, NULL);
+    static const char *const present[] = { "caf\xc3\xa9 paragraph", NULL };
+    fail += produce_and_check (path, "txt-latin1", NULL, present, NULL);
+  }
+
+  const char *txt_files[] = { "plain.txt", "utf16le.txt", "utf16be.txt",
+                              "latin1.txt" };
+  for (gsize i = 0; i < G_N_ELEMENTS (txt_files); i++) {
+    g_autofree char *p = g_build_filename (dir, txt_files[i], NULL);
+    (void) g_unlink (p);
+  }
+  (void) g_rmdir (dir);
+  return fail ? 1 : 0;
+}
+
+/* ── FB2 backend (synthetic, corpus-free) ─────────────────────────── *
+ *
+ * Covers description/title-info metadata, section/title walking, the
+ * image pipeline (<image l:href="#id"> → framework-img:// over decoded
+ * <binary> bytes), and the l:href script-scheme guard. Also exercised
+ * zipped (.fb2.zip), since that dispatches through a different open
+ * path (v0.67). */
+
+static const char MINIMAL_FB2[] =
+  "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+  "<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\"\n"
+  "             xmlns:l=\"http://www.gribuser.ru/xml/fictionbook/2.0/link\">\n"
+  "  <description><title-info>"
+  "<book-title>Fixture FB2 Book</book-title></title-info></description>\n"
+  "  <body>\n"
+  "    <section>\n"
+  "      <title><p>Chapter One</p></title>\n"
+  "      <p>FB2 prose paragraph survives.</p>\n"
+  "      <p><a l:href=\"javascript:alert(41)\">bad fb2 link</a></p>\n"
+  "      <p><a l:href=\"#chap2\">internal fb2 link</a></p>\n"
+  "      <image l:href=\"#img1.png\"/>\n"
+  "    </section>\n"
+  "    <section id=\"chap2\"><p>Second section body.</p></section>\n"
+  "  </body>\n"
+  "  <binary id=\"img1.png\" content-type=\"image/png\">"
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQ"
+  "GAhKmMIQAAAABJRU5ErkJggg==</binary>\n"
+  "</FictionBook>\n";
+
+static int
+test_fb2_document (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-fb2-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL fb2: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  g_autofree char *path = g_build_filename (dir, "book.fb2", NULL);
+  g_file_set_contents (path, MINIMAL_FB2, -1, NULL);
+
+  int fail = 0;
+  FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+  char *html = NULL;
+  GHashTable *images = NULL;
+  if (!doc ||
+      !fw_reflow_document_produce_html (doc, "fb2", &html, &images,
+                                        &error)) {
+    fprintf (stderr, "  FAIL fb2: open/produce_html: %s\n",
+             error ? error->message : "(null)");
+    fail = 1;
+  } else {
+    g_autofree char *low = g_ascii_strdown (html, -1);
+    fail += check_absent (low, "javascript", "fb2 script-scheme href");
+    fail += check_absent (low, "alert(", "fb2 script payload");
+    fail += expect_true (strstr (low, "fb2 prose paragraph survives") != NULL,
+                         "fb2 prose lost");
+    fail += expect_true (strstr (low, "chapter one") != NULL, "fb2 section title lost");
+    fail += expect_true (strstr (html, "framework-img://") != NULL,
+                         "fb2 image was not rewritten to the framework-img scheme");
+    fail += expect_true (images && g_hash_table_size (images) > 0,
+                         "fb2 binary image missing from the image table");
+    GHashTable *meta = fw_reflow_document_get_metadata (doc);
+    if (!meta || !g_hash_table_lookup (meta, "title") ||
+        strcmp (g_hash_table_lookup (meta, "title"),
+                "Fixture FB2 Book") != 0)
+      fail += expect_true (meta && g_hash_table_lookup (meta, "title") && strcmp (g_hash_table_lookup (meta, "title"), "Fixture FB2 Book") == 0, "fb2 book-title metadata missing");
+    if (meta) g_hash_table_unref (meta);
+  }
+  if (fail && html)
+    g_file_set_contents ("/tmp/fw-fail-fb2.html", html, -1, NULL);
+  g_free (html);
+  if (images) g_hash_table_unref (images);
+  if (doc) g_object_unref (doc);
+
+  (void) g_unlink (path);
+  (void) g_rmdir (dir);
+  printf ("  book.fb2 (synthetic): %s\n", fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
+static int
+test_fb2_zip (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-fb2z-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL fb2.zip: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  g_autofree char *path = g_build_filename (dir, "book.fb2.zip", NULL);
+  struct archive *a = archive_write_new ();
+  archive_write_set_format_zip (a);
+  gboolean wrote =
+    archive_write_open_filename (a, path) == ARCHIVE_OK &&
+    zip_add (a, "book.fb2", MINIMAL_FB2);
+  archive_write_free (a);
+  if (!wrote) {
+    fprintf (stderr, "  FAIL fb2.zip: could not write fixture\n");
+    return 1;
+  }
+
+  int fail = 0;
+  FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+  char *html = NULL;
+  GHashTable *images = NULL;
+  if (!doc ||
+      !fw_reflow_document_produce_html (doc, "fb2zip", &html, &images,
+                                        &error)) {
+    fprintf (stderr, "  FAIL fb2.zip: open/produce_html: %s\n",
+             error ? error->message : "(null)");
+    fail = 1;
+  } else {
+    g_autofree char *low = g_ascii_strdown (html, -1);
+    fail += expect_true (strstr (low, "fb2 prose paragraph survives") != NULL,
+                         "fb2.zip prose lost");
+  }
+  g_free (html);
+  if (images) g_hash_table_unref (images);
+  if (doc) g_object_unref (doc);
+
+  (void) g_unlink (path);
+  (void) g_rmdir (dir);
+  printf ("  book.fb2.zip (synthetic): %s\n", fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
+/* ── Reflow negative paths (synthetic, corpus-free) ───────────────── */
+
+static int
+test_reflow_negatives (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-neg-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL negatives: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  int fail = 0;
+
+  /* Empty (0-byte) TXT: opens, produces structurally valid HTML. */
+  {
+    g_autofree char *path = g_build_filename (dir, "empty.txt", NULL);
+    g_file_set_contents (path, "", -1, NULL);
+    g_clear_error (&error);
+    FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+    char *html = NULL;
+    GHashTable *images = NULL;
+    if (!doc || !fw_reflow_document_produce_html (doc, "neg", &html,
+                                                  &images, &error)) {
+      fprintf (stderr, "  FAIL negatives: empty txt must open and "
+                       "produce: %s\n", error ? error->message : "(null)");
+      fail++;
+    } else if (!strstr (html, "<body")) {
+      fprintf (stderr, "  FAIL negatives: empty txt output has no body\n");
+      fail++;
+    }
+    g_free (html);
+    if (images) g_hash_table_unref (images);
+    if (doc) g_object_unref (doc);
+  }
+
+  /* Missing file: NULL with a populated GError. */
+  {
+    g_clear_error (&error);
+    g_autofree char *path = g_build_filename (dir, "missing.md", NULL);
+    FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+    if (doc || !error) {
+      fprintf (stderr, "  FAIL negatives: missing file must fail with "
+                       "an error set\n");
+      fail++;
+      if (doc) g_object_unref (doc);
+    }
+  }
+
+  /* Unsupported extension: NULL with a populated GError. */
+  {
+    g_clear_error (&error);
+    g_autofree char *path = g_build_filename (dir, "nothing.xyz", NULL);
+    g_file_set_contents (path, "x", -1, NULL);
+    FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+    if (doc || !error) {
+      fprintf (stderr, "  FAIL negatives: unsupported extension must "
+                       "fail with an error set\n");
+      fail++;
+      if (doc) g_object_unref (doc);
+    }
+  }
+
+  const char *neg_files[] = { "empty.txt", "missing.md", "nothing.xyz" };
+  for (gsize i = 0; i < G_N_ELEMENTS (neg_files); i++) {
+    g_autofree char *p = g_build_filename (dir, neg_files[i], NULL);
+    (void) g_unlink (p);
+  }
+  (void) g_rmdir (dir);
+  printf ("  reflow negatives (synthetic): %s\n", fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
 static int
 test_uri_policy (void)
 {
@@ -820,6 +1200,18 @@ main (int argc, char **argv)
   processed++;
 
   failures += test_uri_policy ();
+  processed++;
+
+  failures += test_txt_formats ();
+  processed++;
+
+  failures += test_fb2_document ();
+  processed++;
+
+  failures += test_fb2_zip ();
+  processed++;
+
+  failures += test_reflow_negatives ();
   processed++;
 
   failures += test_md_scrub ();

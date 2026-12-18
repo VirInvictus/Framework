@@ -64,22 +64,16 @@ bench_cache_hit_rate = executable(
 )
 
 # Register as a meson test. RSS cap of 800 MB by default; override with
-# FW_STRESS_RSS_CAP_MB. The corpus path resolves from $FW_TEST_CORPUS_ROOT
-# at configure time when set; otherwise it defaults to the repo's
-# gitignored .testfiles/ directory (populate it per tests/README.md).
-# This keeps the suite reproducible: the canonical samples live at known
-# filenames under one root rather than scattered across a mutable library.
-default_corpus = meson.project_source_root() / '.testfiles'
-corpus_root = run_command(
-  'sh', '-c',
-  'echo "${FW_TEST_CORPUS_ROOT:-' + default_corpus + '}"',
-  check: true,
-).stdout().strip()
-sample_pdf  = corpus_root / 'effective-java.pdf'
+# FW_STRESS_RSS_CAP_MB. The argv-driven targets pass no path here: they
+# resolve the canonical sample from $FW_TEST_CORPUS_ROOT at runtime (per
+# invocation, no reconfigure — see corpus-root.h), falling back to the
+# repo's gitignored .testfiles/ directory (populate it per
+# tests/README.md). This keeps the suite reproducible: the canonical
+# samples live at known filenames under one root rather than scattered
+# across a mutable library.
 
 test('stress-scrub-effective-java',
   stress_scrub,
-  args: [sample_pdf],
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
         'G_TEST_BUILDDIR=' + meson.project_build_root()],
   timeout: 60,
@@ -89,7 +83,6 @@ test('stress-scrub-effective-java',
 
 test('stress-zoom-storm-effective-java',
   stress_zoom_storm,
-  args: [sample_pdf],
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
         'G_TEST_BUILDDIR=' + meson.project_build_root()],
   timeout: 90,
@@ -99,7 +92,6 @@ test('stress-zoom-storm-effective-java',
 
 test('stress-search-cache-effective-java',
   stress_search_cache,
-  args: [sample_pdf, 'class'],
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
         'G_TEST_BUILDDIR=' + meson.project_build_root()],
   timeout: 120,

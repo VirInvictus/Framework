@@ -102,6 +102,11 @@
        release changes something a reader would notice. Never list a version
        that has not shipped. -->
   <releases>
+    <release version="1.0.9" date="2026-12-18">
+      <description>
+        <p>Makes the test harness fail loudly on empty or broken corpora and extends automated coverage to every reflow format, now including CI.</p>
+      </description>
+    </release>
     <release version="1.0.8" date="2026-12-18">
       <description>
         <p>Restores native wheel and kinetic scrolling, keeps search, selection, and the loupe aligned under crop margins and facing pages, and makes document state handling survive failed opens and corrupt state files.</p>

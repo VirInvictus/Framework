@@ -26,6 +26,7 @@
 
 #include "fw-document.h"
 #include "fw-debug.h"
+#include "corpus-root.h"
 
 #include <gtk/gtk.h>
 #include <cairo.h>
@@ -125,11 +126,15 @@ main (int argc, char **argv)
     }
   }
 
-  if (!path) {
-    fprintf (stderr,
-             "bench-render: pass a document path as argv[1].\n"
-             "  example: bench-render .testfiles/effective-java.pdf\n");
-    return 2;
+  if (!path && argc < 2) {
+    /* No argument at all: fall back to the canonical corpus sample,
+     * resolved at runtime (per invocation, no reconfigure — see
+     * corpus-root.h). An options-only invocation (e.g.
+     * `bench-render --pages 100`) still errors below, preserving the
+     * old usage error. */
+    g_autofree char *fallback =
+      g_build_filename (fw_test_corpus_root (), "effective-java.pdf", NULL);
+    path = g_steal_pointer (&fallback);
   }
 
   printf ("bench-render: %s\n", path);

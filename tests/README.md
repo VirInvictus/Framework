@@ -24,19 +24,31 @@ Copy one file per format into `.testfiles/`, using these exact names
 | `vagabond-v01.cbr` | CBR | RAR comic via libarchive. |
 
 Any name can stand in for a different document of the same format; the
-filenames just have to match. The corpus-walking targets (`stress-multidoc`,
-`stress-corpus-soak`) skip individual missing files with `skip (missing)`
-lines; the argv-targeted tests (the scrub/zoom/search registrations against
-`effective-java.pdf`) fail if their named sample is absent, and every
-corpus-driven target fails when the whole corpus is missing (as on a
-CI runner, which therefore runs the three corpus-free regress targets:
-`regress-phase20`, `regress-final-audit`, and `regress-webview-anchor`).
+filenames just have to match. Missing samples are skipped with
+`skip (missing)` lines, but silence stops there:
+
+- the argv-targeted tests (`stress-scrub`, `stress-zoom-storm`,
+  `stress-search-cache`, registered without arguments) resolve
+  `effective-java.pdf` from the corpus root at runtime and fail if it
+  is absent;
+- the corpus-walking targets (`stress-multidoc`,
+  `stress-corpus-soak`) skip individual missing files, but fail when
+  nothing opened (an empty corpus) or when a present file fails to
+  open;
+- `stress-reflow` skips its three corpus samples and still runs its
+  synthetic sections (scrub, TXT/FB2 formats, extraction caps, URI/CSS
+  policy, negative paths), which is why CI runs it;
+- CI runs the three corpus-free regress targets (`regress-phase20`,
+  `regress-final-audit`, `regress-webview-anchor`) plus
+  `stress-reflow`.
 
 To use a corpus elsewhere on disk (for example your full library, for a
 heavier memory-pressure soak), set `FW_TEST_CORPUS_ROOT` to a directory
 containing files with these names. The variable is read per invocation
-at runtime (`g_getenv`), so no reconfigure is needed; the build-time
-default is the repo's `.testfiles/`.
+at runtime (`g_getenv`) by every corpus-consuming target — including
+the argv-driven trio, since the v1.0.9 Meson registration passes no
+frozen path — so no reconfigure is needed; the fallback is the repo's
+`.testfiles/`.
 
 ## Building and running
 

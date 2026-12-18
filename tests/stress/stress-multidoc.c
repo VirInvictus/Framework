@@ -78,10 +78,12 @@ corpus_free (void)
 
 static void
 run_sequential_phase (long *out_after_each_iter,
-                      int *out_completed)
+                      int *out_completed,
+                      int *out_open_failures)
 {
   printf ("phase 1: %d sequential open/close cycles\n", SEQUENTIAL_ITERATIONS);
   int completed = 0;
+  int open_failures = 0;
   for (int iter = 0; iter < SEQUENTIAL_ITERATIONS; iter++) {
     const char *path = SEQUENTIAL_CORPUS[iter % SEQUENTIAL_CORPUS_LEN];
     if (!file_exists (path)) {
@@ -92,8 +94,11 @@ run_sequential_phase (long *out_after_each_iter,
     g_autoptr (GError) error = NULL;
     FwDocument *doc = fw_document_new_for_path (path, &error);
     if (!doc) {
+      /* A present-but-broken sample is a failure, not a skip: silent
+       * continue let a directory of corrupt files reach a green PASS. */
       fprintf (stderr, "multidoc iter %d: open failed (%s): %s\n",
                iter, path, error ? error->message : "(null)");
+      open_failures++;
       continue;
     }
     int page_count = fw_document_get_page_count (doc);
@@ -120,7 +125,8 @@ run_sequential_phase (long *out_after_each_iter,
       printf ("  iter %2d/%2d: rss=%ld MB\n",
               iter + 1, SEQUENTIAL_ITERATIONS, out_after_each_iter[iter]);
   }
-  *out_completed = completed;
+  *out_completed     = completed;
+  *out_open_failures = open_failures;
 }
 
 static void
@@ -197,7 +203,8 @@ main (int argc, char **argv)
 
   long iter_rss[SEQUENTIAL_ITERATIONS] = { 0 };
   int  iter_completed = 0;
-  run_sequential_phase (iter_rss, &iter_completed);
+  int  open_failures = 0;
+  run_sequential_phase (iter_rss, &iter_completed, &open_failures);
 
   long after_seq = rss_current_mb ();
   printf ("after sequential: rss=%ld MB completed=%d/%d\n",
@@ -233,6 +240,19 @@ main (int argc, char **argv)
   if (peak > rss_cap_mb) {
     fprintf (stderr, "FAIL: peak RSS %ld MB exceeded cap %ld MB.\n",
              peak, rss_cap_mb);
+    return 1;
+  }
+  if (iter_completed == 0) {
+    fprintf (stderr,
+             "FAIL: no corpus document was opened; the corpus is empty "
+             "or every sample is missing. Populate the corpus per "
+             "tests/README.md or point FW_TEST_CORPUS_ROOT at it.\n");
+    return 1;
+  }
+  if (open_failures > 0) {
+    fprintf (stderr,
+             "FAIL: %d present corpus document(s) failed to open.\n",
+             open_failures);
     return 1;
   }
   printf ("PASS: stress-multidoc completed under cap.\n");

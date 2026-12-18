@@ -13,8 +13,8 @@
  *   meson compile -C builddir
  *   GSETTINGS_SCHEMA_DIR=builddir/data ./builddir/tests/stress/stress-scrub <pdf>
  *
- * Without an argument, falls back to the first 'pdf' sample in
- * tests/corpus.json under FW_TEST_CORPUS_ROOT (or the corpus default root).
+ * Without an argument, falls back to effective-java.pdf under
+ * FW_TEST_CORPUS_ROOT (or the corpus default root; see corpus-root.h).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -22,6 +22,7 @@
 #include "fw-document.h"
 #include "fw-cache.h"
 #include "fw-debug.h"
+#include "corpus-root.h"
 #include "stress-util.h"
 
 #include <gtk/gtk.h>
@@ -62,13 +63,16 @@ main (int argc, char **argv)
   gtk_init ();
 
   const char *path = NULL;
+  g_autofree char *fallback_path = NULL;
   if (argc >= 2) {
     path = argv[1];
   } else {
-    fprintf (stderr,
-             "stress-scrub: pass a document path as argv[1].\n"
-             "  example: stress-scrub .testfiles/effective-java.pdf\n");
-    return 2;
+    /* Registered meson-test runs pass no args: resolve the canonical
+     * sample from the corpus root at runtime (per invocation, no
+     * reconfigure — see corpus-root.h). */
+    fallback_path = g_build_filename (fw_test_corpus_root (),
+                                      "effective-java.pdf", NULL);
+    path = fallback_path;
   }
 
   long rss_cap_mb = DEFAULT_RSS_CAP_MB;
@@ -129,6 +133,27 @@ main (int argc, char **argv)
   fw_cache_set_velocity (cache, 0.0); /* low → STATIC */
   push_priority_for_page (cache, 0, page_count);
   spin_main_loop (3000); /* let workers drain */
+
+  /* A completely broken render pipeline (every worker failing, cache
+   * handing back only placeholders) would otherwise pass here purely by
+   * staying under the RSS cap. At least one early page must have
+   * produced a real rendered texture. */
+  int textured = 0;
+  for (int pg = 0; pg < 10 && pg < page_count; pg++)
+    if (fw_cache_get_texture (cache, pg))
+      textured++;
+  if (textured == 0) {
+    fprintf (stderr,
+             "FAIL: no page produced a rendered texture after settle; "
+             "the render pipeline is broken.\n");
+    fw_cache_stop (cache);
+    spin_main_loop (200);
+    g_object_unref (cache);
+    g_object_unref (doc);
+    return 1;
+  }
+  printf ("settle: %d of the first 10 pages hold rendered textures\n",
+          textured);
 
   /* ── Phase 4: slow walk (exercises bytes-aware eviction) ─────────── */
   /* Walk through the document one page at a time, allowing each page to

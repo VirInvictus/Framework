@@ -23,6 +23,7 @@
 #include "fw-document.h"
 #include "fw-cache.h"
 #include "fw-debug.h"
+#include "corpus-root.h"
 #include "stress-util.h"
 
 #include <gtk/gtk.h>
@@ -57,11 +58,18 @@ main (int argc, char **argv)
   fw_debug_init ();
   gtk_init ();
 
-  if (argc < 2) {
-    fprintf (stderr, "stress-zoom-storm: pass a document path as argv[1].\n");
-    return 2;
+  const char *path = NULL;
+  g_autofree char *fallback_path = NULL;
+  if (argc >= 2) {
+    path = argv[1];
+  } else {
+    /* Registered meson-test runs pass no args: resolve the canonical
+     * sample from the corpus root at runtime (per invocation, no
+     * reconfigure — see corpus-root.h). */
+    fallback_path = g_build_filename (fw_test_corpus_root (),
+                                      "effective-java.pdf", NULL);
+    path = fallback_path;
   }
-  const char *path = argv[1];
 
   long settled_cap_mb = DEFAULT_SETTLED_RSS_CAP_MB;
   const char *cap_env = g_getenv ("FW_STRESS_RSS_CAP_MB");
@@ -132,6 +140,20 @@ main (int argc, char **argv)
   long rss_settled = rss_current_mb ();
   printf ("rss: baseline=%ld MB, peak=%ld MB, after-storm=%ld MB, settled=%ld MB, settled_cap=%ld MB\n",
           rss_baseline, rss_peak, rss_after_storm, rss_settled, settled_cap_mb);
+
+  /* The storm must have left at least one real rendered texture:
+   * passing purely by staying under the RSS cap proves nothing if the
+   * render pipeline failed on every transition. */
+  if (!fw_cache_get_texture (cache, pinned[0])) {
+    fprintf (stderr,
+             "FAIL: page %d holds no rendered texture after settle; "
+             "the render pipeline is broken.\n", pinned[0]);
+    fw_cache_stop (cache);
+    spin_main_loop (200);
+    g_object_unref (cache);
+    g_object_unref (doc);
+    return 1;
+  }
 
   fw_cache_stop (cache);
   spin_main_loop (200);
