@@ -54,15 +54,17 @@ jobs:
       # Configure + compile the full C17 app, and build the stress/bench
       # harness so harness breakage shows up here instead of at release
       # time. The document corpus is gitignored and absent on the runner;
-      # the corpus-driven stress targets hard-fail without it (their
-      # skip-if-missing semantics cover a partial corpus, not an absent
-      # one), so CI runs the three corpus-free regress targets, which
-      # build synthetic documents and need no corpus.
+      # the corpus-driven stress targets hard-fail when nothing opens
+      # (multidoc, corpus-soak) or their named sample is missing (the
+      # argv-driven scrub/zoom/search trio), so CI runs the corpus-free
+      # regress targets plus stress-reflow, whose synthetic sections
+      # (scrub, TXT/FB2 formats, caps, policy, negatives) need no corpus
+      # and whose corpus samples skip cleanly when absent.
       - name: meson setup
         run: meson setup builddir -Dstress=true
 
       - name: meson compile
         run: meson compile -C builddir
 
-      - name: meson test (regress targets; corpus stays gitignored)
-        run: meson test -C builddir regress-phase20 regress-final-audit regress-webview-anchor
+      - name: meson test (regress targets + stress-reflow; corpus stays gitignored)
+        run: meson test -C builddir regress-phase20 regress-final-audit regress-webview-anchor stress-reflow

@@ -63,8 +63,10 @@ static const int CORPUS_LEN = (int) (sizeof (CORPUS_FILES) / sizeof (CORPUS_FILE
 
 
 static gboolean
-soak_one (const char *path, int stride, int dwell_ms, int max_pages)
+soak_one (const char *path, int stride, int dwell_ms, int max_pages,
+          int *out_opened)
 {
+  *out_opened = 0;
   if (!file_exists (path)) {
     printf ("  skip (missing): %s\n", path);
     return TRUE;
@@ -78,6 +80,7 @@ soak_one (const char *path, int stride, int dwell_ms, int max_pages)
              error ? error->message : "(null)");
     return FALSE;
   }
+  *out_opened = 1;
   int page_count = fw_document_get_page_count (doc);
 
   FwCache *cache = fw_cache_new (doc, NULL);
@@ -134,16 +137,19 @@ main (int argc, char **argv)
 
   int failures = 0;
   int processed = 0;
+  int opened = 0;
   for (int i = 0; i < CORPUS_LEN; i++) {
     g_autofree char *path = g_build_filename (root, CORPUS_FILES[i], NULL);
-    if (!soak_one (path, stride, dwell_ms, max_pages))
+    int one_opened = 0;
+    if (!soak_one (path, stride, dwell_ms, max_pages, &one_opened))
       failures++;
+    opened += one_opened;
     processed++;
   }
 
   long peak = rss_peak_mb ();
-  printf ("done: processed=%d failures=%d peak_rss=%ld MB\n",
-          processed, failures, peak);
+  printf ("done: processed=%d opened=%d failures=%d peak_rss=%ld MB\n",
+          processed, opened, failures, peak);
 
   if (peak > rss_cap_mb) {
     fprintf (stderr, "FAIL: peak RSS %ld MB exceeded cap %ld MB.\n",
@@ -152,6 +158,13 @@ main (int argc, char **argv)
   }
   if (failures > 0) {
     fprintf (stderr, "FAIL: %d documents failed to open or render.\n", failures);
+    return 1;
+  }
+  if (opened == 0) {
+    fprintf (stderr,
+             "FAIL: no corpus document was opened; the corpus is empty "
+             "or every sample is missing. Populate the corpus per "
+             "tests/README.md or point FW_TEST_CORPUS_ROOT at it.\n");
     return 1;
   }
   printf ("PASS: stress-corpus-soak completed under cap.\n");

@@ -15,6 +15,7 @@
 
 #include "fw-document.h"
 #include "fw-debug.h"
+#include "corpus-root.h"
 
 #include <gtk/gtk.h>
 #include <stdio.h>
@@ -47,13 +48,21 @@ main (int argc, char **argv)
   fw_debug_init ();
   gtk_init ();
 
-  if (argc < 3) {
-    fprintf (stderr, "stress-search-cache: usage: stress-search-cache <doc> <query>\n"
-                     "  example: stress-search-cache effective-java.pdf 'class'\n");
-    return 2;
+  const char *path  = NULL;
+  const char *query = NULL;
+  g_autofree char *fallback_path = NULL;
+  if (argc >= 2) {
+    path  = argv[1];
+    query = argc >= 3 ? argv[2] : "class";
+  } else {
+    /* Registered meson-test runs pass no args: resolve the canonical
+     * sample from the corpus root at runtime (per invocation, no
+     * reconfigure — see corpus-root.h). */
+    fallback_path = g_build_filename (fw_test_corpus_root (),
+                                      "effective-java.pdf", NULL);
+    path  = fallback_path;
+    query = "class";
   }
-  const char *path  = argv[1];
-  const char *query = argv[2];
 
   printf ("stress-search-cache: opening %s\n", path);
   g_autoptr (GError) error = NULL;

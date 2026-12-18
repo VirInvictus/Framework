@@ -8,6 +8,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.0.9 (2026-12-18):** Stress harness fails loudly and reflow formats gain synthetic CI coverage (#7, #8). See [patchnotes.md](patchnotes.md).
 - **v1.0.8 (2026-12-18):** Native scrolling restored, crop/facing geometry aligned, state restore hardened (#16, #17, #18). See [patchnotes.md](patchnotes.md).
 - **v1.0.7 (2026-12-18):** Cache byte-cap enforcement inside the priority window (#19). See [patchnotes.md](patchnotes.md).
 - **v1.0.6 (2026-12-18):** Reflow injection closes and WebView/file trust boundaries harden (#13, #20). See [patchnotes.md](patchnotes.md).
