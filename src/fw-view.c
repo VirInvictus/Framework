@@ -9,6 +9,7 @@
 
 #include "fw-config.h"
 #include "fw-view.h"
+#include "fw-reflow-html.h"
 #include "fw-debug.h"
 
 #include <gio/gio.h>
@@ -1309,6 +1310,13 @@ on_click_pressed (GtkGestureClick *gesture, int n_press, double x, double y,
     g_signal_emit (self, signals[SIGNAL_PAGE_JUMPED], 0, link->dest_page);
     fw_view_go_to_page (self, link->dest_page);
   } else if (link->type == FW_LINK_EXTERNAL && link->uri) {
+    /* URI text comes from the document, so only the external allowlist
+     * (http/https/mailto, matching the reflow view) may launch; a
+     * file:// or custom-scheme link stays inert. */
+    if (!fw_reflow_uri_is_external (link->uri)) {
+      FW_TRACE_VIEW ("link click: external scheme blocked → %s", link->uri);
+      return;
+    }
     FW_TRACE_VIEW ("link click: external → %s", link->uri);
     GtkUriLauncher *launcher = gtk_uri_launcher_new (link->uri);
     GtkWidget *toplevel = GTK_WIDGET (gtk_widget_get_root (GTK_WIDGET (self)));

@@ -18,6 +18,7 @@
  */
 
 #include "fw-reflow-document.h"
+#include "fw-reflow-html.h"
 #include "corpus-root.h"
 
 #include <glib.h>
@@ -172,7 +173,12 @@ static const char HOSTILE_OPF[] =
   "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
   "    <dc:identifier id=\"uid\">urn:uuid:fw-stress-hostile</dc:identifier>\n"
   "    <dc:title>Hostile Markup Fixture</dc:title>\n"
-  "    <dc:language>en</dc:language>\n"
+  /* Language carries a markup breakout; XML-escaped here so the parsed
+   * metadata value is `en"><script>top.location=…</script>` and the
+   * emit layer must escape it again (a raw interpolation would inject
+   * script through the <html lang="…"> attribute). */
+  "    <dc:language>en&quot;&gt;&lt;script&gt;top.location="
+    "\"https://evil.example/lang\"&lt;/script&gt;</dc:language>\n"
   "  </metadata>\n"
   "  <manifest>\n"
   "    <item id=\"ch1\" href=\"ch1.xhtml\" "
@@ -194,6 +200,20 @@ static const char HOSTILE_CHAPTER[] =
   "<object data=\"x.swf\"></object>\n"
   "<embed src=\"x.swf\">\n"
   "<script>alert(7)</script>\n"
+  /* Publisher-CSS collection guard: an uppercase close must not break
+   * out of the emitted <style> block (or the block must be skipped). */
+  "<style>p{}</STYLE><script>top.location='https://evil.example/css'</script>\n"
+  /* Self-navigating elements: none of these belong in a book. */
+  "<meta http-equiv=\"refresh\" "
+    "content=\"0;url=data:text/html;base64,PHNjcmlwdD4=\">\n"
+  "<base href=\"https://evil.example/\">\n"
+  "<form action=\"data:text/html,<b>form target</b>\">"
+    "<input type=\"submit\"></form>\n"
+  /* SVG: script-scheme xlink:href plus SMIL animation smuggling hrefs. */
+  "<svg><a xlink:href=\"javascript:alert(11)\"><text>svg link</text></a>\n"
+  "<animate attributeName=\"href\" to=\"javascript:alert(12)\" dur=\"1s\"/>\n"
+  "<set attributeName=\"href\" to=\"javascript:alert(12)\"/>\n"
+  "</svg>\n"
   "</body></html>\n";
 
 static int
@@ -253,6 +273,18 @@ test_scrub (void)
     fail += check_absent (low, "onload",      "onload handler");
     fail += check_absent (low, "javascript",  "javascript: URL");
     fail += check_absent (low, "alert(",      "script payload");
+    fail += check_absent (low, "http-equiv",  "meta refresh");
+    fail += check_absent (low, "<base",       "base element");
+    fail += check_absent (low, "<form",       "form element");
+    fail += check_absent (low, "<animate",    "svg animate element");
+    fail += check_absent (low, "xlink:href",  "svg xlink:href");
+    /* Raw (unescaped) attribute breakouts: the lang metadata must never
+     * appear as live markup, and the skipped hostile style block must
+     * leave no trace of its payload (its URL is unique to that block —
+     * the escaped lang attribute legitimately still mentions its own). */
+    fail += check_absent (low, "\"><script",   "lang breakout");
+    fail += check_absent (low, "evil.example/css", "style-close breakout");
+    fail += check_absent (low, "form target",  "form element");
     if (!strstr (low, "benign paragraph survives")) {
       fprintf (stderr, "  FAIL scrub: benign prose was lost\n");
       fail++;
@@ -270,6 +302,277 @@ test_scrub (void)
   (void) g_rmdir (dir);
 
   printf ("  hostile.epub (synthetic): %s\n", fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
+/* ── Shared URI / CSS policy helpers (unit checks) ────────────────── */
+
+static int
+check_policy (gboolean got, gboolean want, const char *what)
+{
+  if (got != want) {
+    fprintf (stderr, "  FAIL policy: %s = %d, want %d\n", what, got, want);
+    return 1;
+  }
+  return 0;
+}
+
+static int
+test_uri_policy (void)
+{
+  static const struct { const char *uri; gboolean external; } uris[] = {
+    { "https://example.org/",        TRUE  },
+    { "HTTPS://EXAMPLE.ORG/Path",    TRUE  },   /* scheme parse is case-free */
+    { "http://example.org/",         TRUE  },
+    { "mailto:someone@example.org",  TRUE  },
+    { "MailTo:someone@example.org",  TRUE  },
+    { "file:///etc/passwd",          FALSE },
+    { "smb://host/share",            FALSE },
+    { "javascript:alert(1)",         FALSE },
+    { "vbscript:x",                  FALSE },
+    { "data:text/html,<b>x</b>",     FALSE },
+    { "ftp://example.org/",          FALSE },
+    { "custom-scheme://x",           FALSE },
+    { "relative/page.xhtml",         FALSE },
+    { "#fragment",                   FALSE },
+    { "",                            FALSE },
+    { NULL,                          FALSE },
+  };
+  static const struct { const char *css; gboolean safe; } css[] = {
+    { "p { color: red }",            TRUE  },
+    { "a:hover { text-decoration: underline }", TRUE },
+    { "</style",                     FALSE },
+    { "</STYLE>",                    FALSE },
+    { "p{}</StYlE><script>",         FALSE },
+    { "x</styleee",                  FALSE },   /* prefix match on purpose */
+    { "",                            FALSE },
+    { NULL,                          FALSE },
+  };
+
+  int fail = 0;
+  for (gsize i = 0; i < G_N_ELEMENTS (uris); i++) {
+    char *what = g_strdup_printf ("fw_reflow_uri_is_external('%s')",
+                                  uris[i].uri ? uris[i].uri : "(null)");
+    fail += check_policy (fw_reflow_uri_is_external (uris[i].uri),
+                          uris[i].external, what);
+    g_free (what);
+  }
+  for (gsize i = 0; i < G_N_ELEMENTS (css); i++) {
+    char *what = g_strdup_printf ("fw_reflow_css_block_is_safe('%s')",
+                                  css[i].css ? css[i].css : "(null)");
+    fail += check_policy (fw_reflow_css_block_is_safe (css[i].css),
+                          css[i].safe, what);
+    g_free (what);
+  }
+  printf ("  uri/css policy (synthetic): %s\n", fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
+/* ── Markdown link scrub (synthetic hostile .md) ──────────────────── *
+ *
+ * MD_FLAG_NOHTML escapes raw HTML, but Markdown link syntax is not raw
+ * HTML: `[x](javascript:…)` used to reach the WebView as a live anchor.
+ * The produce_html scrub pass must neutralize it. */
+
+static const char HOSTILE_MD[] =
+  "# Hostile Markdown\n\n"
+  "[click me](javascript:alert(20))\n\n"
+  "[padded](  JaVaScRiPt:alert(21) )\n\n"
+  "<script>alert(22)</script>\n\n"
+  "Benign markdown prose survives.\n\n"
+  "[normal](https://example.org/ok)\n";
+
+static int
+test_md_scrub (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-md-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL md-scrub: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  g_autofree char *path = g_build_filename (dir, "hostile.md", NULL);
+  if (g_file_set_contents (path, HOSTILE_MD, -1, NULL) != TRUE) {
+    fprintf (stderr, "  FAIL md-scrub: could not write fixture\n");
+    return 1;
+  }
+
+  int fail = 0;
+  FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+  char *html = NULL;
+  GHashTable *images = NULL;
+  if (!doc ||
+      !fw_reflow_document_produce_html (doc, "mdscrub", &html, &images,
+                                        &error)) {
+    fprintf (stderr, "  FAIL md-scrub: open/produce_html: %s\n",
+             error ? error->message : "(null)");
+    fail = 1;
+  } else {
+    g_autofree char *low = g_ascii_strdown (html, -1);
+    /* The fix under test: script-scheme hrefs must not survive as link
+     * attributes. (NOHTML deliberately escapes raw HTML to inert text,
+     * so escaped `alert(` payloads in prose are fine and not asserted.) */
+    fail += check_absent (low, "href=\"javascript", "javascript: href");
+    fail += check_absent (low, "<script",    "script element");
+    if (!strstr (low, "benign markdown prose survives")) {
+      fprintf (stderr, "  FAIL md-scrub: benign prose was lost\n");
+      fail++;
+    }
+    if (!strstr (low, "click me") || !strstr (low, "normal")) {
+      fprintf (stderr, "  FAIL md-scrub: anchor text was lost\n");
+      fail++;
+    }
+    if (!strstr (low, "https://example.org/ok")) {
+      fprintf (stderr, "  FAIL md-scrub: benign href was lost\n");
+      fail++;
+    }
+  }
+  g_free (html);
+  if (images) g_hash_table_unref (images);
+  if (doc) g_object_unref (doc);
+
+  (void) g_unlink (path);
+  (void) g_rmdir (dir);
+
+  printf ("  hostile.md (synthetic): %s\n", fail ? "FAIL" : "ok");
+  return fail ? 1 : 0;
+}
+
+/* ── EPUB extraction caps (synthetic oversized archives) ──────────── *
+ *
+ * read_zip_entries must not trust header-declared sizes for one upfront
+ * allocation: the streamed read tracks real bytes against a per-entry
+ * cap (256 MB — oversized entries are skipped) and a total cap (1 GB —
+ * tripping it fails the open instead of buffering toward OOM). */
+
+static gboolean
+zip_add_zeros (struct archive *a, const char *name, gint64 size)
+{
+  static char zero_chunk[1 << 20];   /* zero-initialized */
+  struct archive_entry *e = archive_entry_new ();
+  archive_entry_set_pathname (e, name);
+  archive_entry_set_size (e, size);
+  archive_entry_set_filetype (e, AE_IFREG);
+  archive_entry_set_perm (e, 0644);
+  gboolean ok = archive_write_header (a, e) == ARCHIVE_OK;
+  while (ok && size > 0) {
+    gsize n = size > (gint64) sizeof zero_chunk
+                ? sizeof zero_chunk : (gsize) size;
+    ok = archive_write_data (a, zero_chunk, n) == (la_ssize_t) n;
+    size -= (gint64) n;
+  }
+  archive_entry_free (e);
+  return ok;
+}
+
+static int
+test_epub_caps (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-caps-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL epub-caps: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  int fail = 0;
+  int fail_a = 0;
+  int fail_b = 0;
+
+  /* Fixture A: an entry claiming (and holding) 300 MB — over the
+   * per-entry cap, so it is skipped and the rest of the book opens. */
+  {
+    g_autofree char *path = g_build_filename (dir, "oversize.epub", NULL);
+    struct archive *a = archive_write_new ();
+    archive_write_set_format_zip (a);
+    gboolean wrote =
+      archive_write_open_filename (a, path) == ARCHIVE_OK &&
+      zip_add (a, "mimetype", "application/epub+zip") &&
+      zip_add (a, "META-INF/container.xml", HOSTILE_CONTAINER) &&
+      zip_add (a, "OEBPS/content.opf", HOSTILE_OPF) &&
+      zip_add (a, "OEBPS/ch1.xhtml",
+               "<html><body><p>tiny chapter</p></body></html>") &&
+      zip_add_zeros (a, "OEBPS/big.bin", (gint64) 300 * 1024 * 1024);
+    archive_write_free (a);
+    if (!wrote) {
+      fprintf (stderr, "  FAIL epub-caps: could not write oversize zip\n");
+      fail_a = 1;
+    } else {
+      FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+      if (!doc) {
+        fprintf (stderr, "  FAIL epub-caps: oversize entry must be "
+                         "skipped, not fail the open: %s\n",
+                 error ? error->message : "(null)");
+        fail_a = 1;
+      } else {
+        char *html = NULL;
+        GHashTable *images = NULL;
+        if (!fw_reflow_document_produce_html (doc, "caps", &html,
+                                              &images, &error)) {
+          fprintf (stderr, "  FAIL epub-caps: produce_html after skip: %s\n",
+                   error ? error->message : "(null)");
+          fail_a = 1;
+        } else {
+          g_autofree char *low = g_ascii_strdown (html, -1);
+          if (strstr (low, "big.bin")) {
+            fprintf (stderr, "  FAIL epub-caps: skipped entry leaked into "
+                             "the document\n");
+            fail_a = 1;
+          }
+        }
+        g_free (html);
+        if (images) g_hash_table_unref (images);
+        g_object_unref (doc);
+      }
+    }
+    (void) g_unlink (path);
+    printf ("  epub oversize-entry skip (synthetic): %s\n",
+            fail_a ? "FAIL" : "ok");
+  }
+
+  fail += fail_a;
+
+  /* Fixture B: five 220 MB entries — each under the per-entry cap but
+   * 1.1 GB together, over the 1 GB total cap. The open must fail with
+   * the cap error instead of buffering toward OOM. No container/opf:
+   * the cap trips before the OPF stage. */
+  {
+    g_clear_error (&error);
+    g_autofree char *path = g_build_filename (dir, "totalcap.epub", NULL);
+    struct archive *a = archive_write_new ();
+    archive_write_set_format_zip (a);
+    gboolean wrote = archive_write_open_filename (a, path) == ARCHIVE_OK;
+    for (int i = 0; wrote && i < 5; i++) {
+      char *name = g_strdup_printf ("blob%d.bin", i);
+      wrote = zip_add_zeros (a, name, (gint64) 220 * 1024 * 1024);
+      g_free (name);
+    }
+    archive_write_free (a);
+    if (!wrote) {
+      fprintf (stderr, "  FAIL epub-caps: could not write total-cap zip\n");
+      fail_b += 1;
+    } else {
+      FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+      if (doc) {
+        fprintf (stderr, "  FAIL epub-caps: open must fail past the "
+                         "total cap\n");
+        g_object_unref (doc);
+        fail_b += 1;
+      } else if (!error || !strstr (error->message, "cap")) {
+        fprintf (stderr, "  FAIL epub-caps: expected the cap error, got: %s\n",
+                 error ? error->message : "(null)");
+        fail_b += 1;
+      }
+    }
+    (void) g_unlink (path);
+    printf ("  epub total-cap open (synthetic): %s\n",
+            fail_b ? "FAIL" : "ok");
+  }
+
+  fail += fail_b;
+
+  (void) g_rmdir (dir);
   return fail ? 1 : 0;
 }
 
@@ -514,6 +817,15 @@ main (int argc, char **argv)
   }
 
   failures += test_scrub ();
+  processed++;
+
+  failures += test_uri_policy ();
+  processed++;
+
+  failures += test_md_scrub ();
+  processed++;
+
+  failures += test_epub_caps ();
   processed++;
 
   failures += test_publisher_css ();

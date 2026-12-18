@@ -2,6 +2,13 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.6 (2026-12-18): Close reflow injection and WebView policy gaps
+
+### Fixed
+
+* **Reflow sanitization.** EPUB and MOBI language metadata, the EPUB cover image id, and Markdown link hrefs can no longer inject active HTML into the stitched document: `lang` is markup-escaped (matching FB2), the cover id is URI-escaped, publisher CSS blocks case-insensitive `</STYLE>` breakouts, the scrub pass strips `<meta>`, `<base>`, `<form>`, body-level `<style>`, SVG SMIL animation, and `xlink:href` script URLs, and Markdown output runs through the same scrub pipeline as EPUB and MOBI, so a `[x](javascript:...)` link is neutralized. The WebView navigation policy denies every navigation that is not an explicit link click (meta refresh, form submissions, script-initiated loads) unless it stays inside the book document, and reading-position restore parses the stored JSON through json-glib instead of interpolating it into script. Pinned by the extended hostile-EPUB fixture, a new hostile-Markdown fixture, and URI/CSS policy unit checks in `stress-reflow` (#13).
+* **File and link trust boundaries.** Fixed-layout external links now pass the same http/https/mailto allowlist as the reflow view, so a crafted `file://` or custom-scheme link annotation stays inert. EPUB extraction streams entries in bounded chunks instead of trusting header sizes for one upfront allocation, accepts streaming-written ZIP entries with unknown sizes, and fails the open with a clear error when total extracted bytes pass the 1 GB cap; the per-entry 256 MB cap is unchanged. CBR extraction and the background dimension probe read the same way, duplicate `ComicInfo.xml` entries keep the first table instead of leaking it, and a degenerate 0x0 page-0 probe no longer seeds every page with a zero size. PDF attachments extract through `O_EXCL | O_NOFOLLOW` writes with `name (2).ext` collision suffixes, so extraction can no longer silently overwrite existing files or follow planted symlinks. The WebView's first document load now queues until the remote-content blocker has attached (or its compile has failed), closing the race where a hostile book's http(s) subresources could fire before the filter went live. Pinned by the new EPUB cap fixtures in `stress-reflow` (#20).
+
 ## v1.0.5 (2026-12-12): Harden DjVu, MOBI and PDF parsing
 
 ### Fixed

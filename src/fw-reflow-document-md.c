@@ -15,6 +15,8 @@
 #include "fw-reflow-html.h"
 
 #include <md4c-html.h>
+#include <libxml/HTMLparser.h>
+#include <libxml/HTMLtree.h>
 
 struct _FwReflowDocumentMd {
   GObject       parent_instance;
@@ -95,7 +97,6 @@ static gboolean
 md_produce_html (FwReflowDocument *doc, const char *doc_id,
                  char **out_html, GHashTable **out_images, GError **error)
 {
-  (void) doc_id;
   FwReflowDocumentMd *self = FW_REFLOW_DOCUMENT_MD (doc);
 
   g_autoptr (GString) body = g_string_new (NULL);
@@ -112,6 +113,7 @@ md_produce_html (FwReflowDocument *doc, const char *doc_id,
   const char *title = self->metadata
                         ? g_hash_table_lookup (self->metadata, "title") : NULL;
 
+  /* First pass shell: the same structure the scrub pass re-emits below. */
   GString *out = g_string_new ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">");
   if (title && *title) {
     g_autofree char *e = g_markup_escape_text (title, -1);
@@ -123,8 +125,54 @@ md_produce_html (FwReflowDocument *doc, const char *doc_id,
   g_string_append_len (out, body->str, (gssize) body->len);
   g_string_append (out, "</section></body></html>");
 
+  /* Second pass: md4c's MD_FLAG_NOHTML escapes raw HTML, but Markdown
+   * *link syntax* is not raw HTML — `[x](javascript:…)` comes out as a
+   * live anchor.  Run the body through the same libxml2 scrub pipeline
+   * as EPUB/MOBI so script-scheme hrefs and any stray active content
+   * are stripped before the JS-enabled WebView sees them. */
+  htmlDocPtr d = htmlReadMemory (out->str, (int) out->len, NULL, "UTF-8",
+                                 HTML_PARSE_RECOVER | HTML_PARSE_NOERROR |
+                                 HTML_PARSE_NOWARNING | HTML_PARSE_NONET);
+  if (!d) {
+    g_string_free (out, TRUE);
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                 "Markdown produced unparseable HTML");
+    return FALSE;
+  }
+  xmlNodePtr root = xmlDocGetRootElement (d);
+  xmlNodePtr scrub_body = root ? fw_reflow_html_find_body (root) : NULL;
+  if (!scrub_body) {
+    xmlFreeDoc (d);
+    g_string_free (out, TRUE);
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                 "Markdown produced a body-less document");
+    return FALSE;
+  }
+  fw_reflow_html_process (scrub_body, doc_id, NULL, NULL);
+
+  /* Re-emit: same head, scrubbed body children (htmlNodeDump of each
+   * child, matching the EPUB/MOBI assemblers). */
+  GString *final = g_string_new ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">");
+  if (title && *title) {
+    g_autofree char *e = g_markup_escape_text (title, -1);
+    g_string_append_printf (final, "<title>%s</title>", e);
+  }
+  g_string_append (final, "<style>");
+  g_string_append (final, fw_reflow_reading_css ());
+  g_string_append (final, "</style></head><body><section data-spine=\"0\">");
+  xmlBufferPtr buf = xmlBufferCreate ();
+  for (xmlNodePtr c = scrub_body->children; c; c = c->next) {
+    xmlBufferEmpty (buf);
+    htmlNodeDump (buf, d, c);
+    g_string_append (final, (const char *) xmlBufferContent (buf));
+  }
+  xmlBufferFree (buf);
+  g_string_append (final, "</section></body></html>");
+  xmlFreeDoc (d);
+  g_string_free (out, TRUE);
+
   if (out_images) *out_images = NULL;
-  *out_html = g_string_free (out, FALSE);
+  *out_html = g_string_free (final, FALSE);
   return TRUE;
 }
 
