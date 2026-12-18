@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.0.11" date="2026-12-18">
+      <description>
+        <p>Both table-of-contents sidebars gain a live filter, reflow mode catches up on Properties, End, copy, and keyboard parity, and the sandbox denies network access at the syscall boundary on newer kernels.</p>
+      </description>
+    </release>
     <release version="1.0.10" date="2026-12-18">
       <description>
         <p>Documentation and metadata updates; superseded design documents removed. No code changes.</p>

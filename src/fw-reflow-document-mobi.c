@@ -282,15 +282,12 @@ mobi_walk_references (FwReflowDocumentMobi *self, xmlNode *node)
       continue;
     }
     if (g_ascii_strcasecmp ((const char *)n->name, "reference") == 0) {
-      const char *title = NULL, *filepos = NULL, *type = NULL;
-      for (xmlAttr *a = n->properties; a; a = a->next) {
-        if (!a->children) continue;
-        const char *aname = (const char *)a->name;
-        const char *aval  = (const char *)a->children->content;
-        if (g_ascii_strcasecmp (aname, "title") == 0)        title   = aval;
-        else if (g_ascii_strcasecmp (aname, "filepos") == 0) filepos = aval;
-        else if (g_ascii_strcasecmp (aname, "type") == 0)    type    = aval;
-      }
+      g_autofree char *a_title   = fw_reflow_xml_get_attr_ci (n, "title");
+      g_autofree char *a_filepos = fw_reflow_xml_get_attr_ci (n, "filepos");
+      g_autofree char *a_type    = fw_reflow_xml_get_attr_ci (n, "type");
+      const char *title   = a_title;
+      const char *filepos = a_filepos;
+      const char *type    = a_type;
       /* Skip cover/copyright references — they're navigational
        * markers, not chapter entries. Only emit when we have a
        * non-cover type (or no type at all). */
@@ -328,14 +325,7 @@ mobi_walk_a_filepos (FwReflowDocumentMobi *self, xmlNode *node)
       continue;
     }
     if (g_ascii_strcasecmp ((const char *)n->name, "a") == 0) {
-      const char *filepos = NULL;
-      for (xmlAttr *a = n->properties; a; a = a->next) {
-        if (a->children &&
-            g_ascii_strcasecmp ((const char *)a->name, "filepos") == 0) {
-          filepos = (const char *)a->children->content;
-          break;
-        }
-      }
+      g_autofree char *filepos = fw_reflow_xml_get_attr_ci (n, "filepos");
       if (filepos && *filepos) {
         g_autofree char *label = mobi_node_text (n->children);
         if (label && *label) {
@@ -714,7 +704,9 @@ mobi_produce_html (FwReflowDocument *doc, const char *doc_id,
       for (xmlNodePtr c = body->children; c; c = c->next) {
         xmlBufferEmpty (buf);
         htmlNodeDump (buf, d, c);
-        g_string_append (sec, (const char *) xmlBufferContent (buf));
+        const xmlChar *dumped = xmlBufferContent (buf);
+        if (dumped)
+          g_string_append (sec, (const char *) dumped);
       }
       xmlBufferFree (buf);
       g_string_append (sec, "</section>");

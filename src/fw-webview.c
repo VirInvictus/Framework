@@ -44,6 +44,7 @@ struct _FwWebView {
 
   guint              hit_count;
   gboolean           load_done;       /* TRUE once load-changed FINISHED */
+  gboolean           pending_end;     /* End queued before load finished */
   gboolean           filter_ready;    /* remote-block filter attached (or
                                        * failed to compile — either way,
                                        * loads may proceed) */
@@ -308,6 +309,10 @@ on_counted_matches (WebKitFindController *fc G_GNUC_UNUSED,
 static void
 flush_pending_after_load (FwWebView *self)
 {
+  if (self->pending_end) {
+    self->pending_end = FALSE;
+    fw_webview_scroll_to_end (self);
+  }
   if (self->pending_anchor) {
     g_autofree char *anchor = g_steal_pointer (&self->pending_anchor);
     fw_webview_scroll_to_anchor (self, anchor);
@@ -599,6 +604,7 @@ fw_webview_dispose (GObject *object)
   registry_remove (self);
   g_clear_pointer (&self->images, g_hash_table_unref);
   g_clear_pointer (&self->resources, g_hash_table_unref);
+  self->pending_end = FALSE;
   g_clear_pointer (&self->pending_anchor, g_free);
   g_clear_pointer (&self->pending_position, g_free);
   g_clear_pointer (&self->pending_style, g_free);
@@ -820,6 +826,31 @@ fw_webview_scroll_by_page (FwWebView *self, int dir)
     sign);
   webkit_web_view_evaluate_javascript (
     self->web, script, -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+void
+fw_webview_scroll_to_end (FwWebView *self)
+{
+  g_return_if_fail (FW_IS_WEBVIEW (self));
+  if (!self->load_done) {
+    /* Hold for after load-changed FINISHED (flush_pending_after_load
+     * re-enters once the document is live). */
+    self->pending_end = TRUE;
+    return;
+  }
+  self->pending_end = FALSE;
+  webkit_web_view_evaluate_javascript (
+    self->web,
+    "window.scrollTo(0, document.documentElement.scrollHeight);",
+    -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+void
+fw_webview_copy_selection (FwWebView *self)
+{
+  g_return_if_fail (FW_IS_WEBVIEW (self));
+  webkit_web_view_execute_editing_command (self->web,
+                                           WEBKIT_EDITING_COMMAND_COPY);
 }
 
 /* ── Position restore ─────────────────────────────────────────────── */

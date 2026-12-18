@@ -8,6 +8,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.0.11 (2026-12-18):** TOC filtering in both sidebars, reflow parity fixes, Landlock TCP deny + TSYNC, shared helpers, dead artifacts removed (#21, #22, #25, #26, #27, #28). See [patchnotes.md](patchnotes.md).
 - **v1.0.10 (2026-12-18):** Docs reconciled with code and superseded files pruned (#23, #24). See [patchnotes.md](patchnotes.md).
 - **v1.0.9 (2026-12-18):** Stress harness fails loudly and reflow formats gain synthetic CI coverage (#7, #8). See [patchnotes.md](patchnotes.md).
 - **v1.0.8 (2026-12-18):** Native scrolling restored, crop/facing geometry aligned, state restore hardened (#16, #17, #18). See [patchnotes.md](patchnotes.md).
@@ -173,7 +174,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 ### 12.1 Test infrastructure
 
 - [x] **`tests/` tree + `meson_options.txt`**: `-Dstress=true` (default false) gates the harness build. Top-level `meson_options.txt` and `tests/meson.build` exist; `tests/stress/` is populated. The src layer was refactored into a `framework-core` static library so internal symbols (`fw_cache_*`, `fw_document_*`, etc.) are reachable to tests via `framework_lib_dep` without exposing them publicly. (v0.15)
-- [x] **Corpus manifest**: `tests/corpus.json` holds the canonical sample list (default root `/home/bdkl/docs/Calibre Library/`, env override `FW_TEST_CORPUS_ROOT`). Tagged samples (`large`, `textbook`, `djvu`, `scanned`, `reflow`). Currently consumed by `stress-scrub` via argv; the manifest reader for fully manifest-driven tests lands as bench/soak tests come in. (v0.15)
+- [x] **Corpus manifest**: superseded — the canonical sample list lives in `tests/README.md` (the manifest file `tests/corpus.json` never gained a reader and was removed in v1.0.11; env override `FW_TEST_CORPUS_ROOT`). (v0.15)
   - **Correction (2026-09-13):** this box's default-root framing is historical. The shipped default corpus root is the repo's gitignored `.testfiles/` (set in `tests/stress/meson.build`; `FW_TEST_CORPUS_ROOT` overrides at runtime per invocation). The Calibre Library is only the ad-hoc debugging source.
 
 ### 12.2 Stress tests (the "can it survive abuse" set)

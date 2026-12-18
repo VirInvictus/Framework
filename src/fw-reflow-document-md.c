@@ -47,21 +47,11 @@ md_open (FwReflowDocument *doc, const char *path, GError **error)
   if (!g_file_get_contents (path, &raw, &len, error))
     return FALSE;
 
-  /* Markdown is UTF-8 by convention; fall back to Latin-1 (never fails)
-   * for stray byte sequences rather than refusing the file. */
-  if (g_utf8_validate_len (raw, len, NULL)) {
-    self->md     = g_strndup (raw, len);
-    self->md_len = len;
-  } else {
-    g_autoptr (GError) e = NULL;
-    self->md = g_convert (raw, len, "UTF-8", "ISO-8859-1", NULL,
-                          &self->md_len, &e);
-    if (!self->md) {
-      g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
-                   "Could not decode '%s' as text", path);
-      return FALSE;
-    }
-  }
+  /* Markdown is UTF-8 by convention; the shared text normalizer falls
+   * back to Latin-1 (never fails), unwraps BOMs, and strips embedded
+   * NULs so md4c output cannot silently truncate the WebView load. */
+  self->md = fw_reflow_bytes_to_utf8 (raw, len);
+  self->md_len = strlen (self->md);
 
   if (!self->metadata)
     self->metadata = g_hash_table_new_full (g_str_hash, g_str_equal,

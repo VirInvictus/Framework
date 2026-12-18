@@ -24,6 +24,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 
 /* Distros without `<linux/landlock.h>` (or with a too-old header)
  * still let us call the syscalls directly via `__NR_landlock_*`,
@@ -127,12 +128,27 @@ find_webkit_exec_dir (void)
  * with EXECUTE handled but a rule missing, every execve in the process
  * (and its children) would fail, which is worse than no ruleset. */
 static int
-build_ruleset (__u64 fs_access, const char *const *exec_dirs, gsize n_dirs)
+build_ruleset (__u64 fs_access, __u64 net_access, __u32 restrict_flags G_GNUC_UNUSED,
+               const char *const *exec_dirs, gsize n_dirs)
 {
-  const struct landlock_ruleset_attr ruleset_attr = {
+  struct landlock_ruleset_attr ruleset_attr = {
     .handled_access_fs = fs_access,
   };
-  int fd = fw_landlock_create_ruleset (&ruleset_attr, sizeof (ruleset_attr), 0);
+#ifdef LANDLOCK_ACCESS_NET_BIND_TCP
+  /* Network deny needs kernel ABI >= 4: passing handled_access_net to
+   * an older kernel (or a smaller-struct kernel) fails the whole
+   * ruleset, so the attribute — and its size — are only set when the
+   * caller decided this kernel supports it. */
+  size_t attr_size = offsetof (struct landlock_ruleset_attr,
+                               handled_access_net);
+  if (net_access) {
+    ruleset_attr.handled_access_net = net_access;
+    attr_size = sizeof (ruleset_attr);
+  }
+#else
+  size_t attr_size = sizeof (ruleset_attr);
+#endif
+  int fd = fw_landlock_create_ruleset (&ruleset_attr, attr_size, 0);
   if (fd < 0) {
     FW_TRACE_WINDOW ("landlock_create_ruleset failed (errno=%d)", errno);
     return -1;
@@ -192,6 +208,28 @@ fw_sandbox_drop_execute (void)
 
   int ruleset_fd = -1;
   gboolean exec_dropped = FALSE;
+
+  /* Offline deny at the syscall boundary (ABI >= 4): TCP bind and
+   * connect are denied for the process and everything it spawns — a
+   * malicious document exploiting a parser cannot dial out, and the
+   * WebView's compiled content filter gets kernel-level backup. Wayland,
+   * D-Bus and local CUPS-over-socket paths are AF_UNIX and unaffected;
+   * printers reached over TCP (network print queues, localhost:631
+   * cupsd setups) become unreachable — FW_NO_LANDLOCK=1 restores them.
+   * TSYNC (ABI >= 8) makes already-running threads inherit the
+   * restrictions too, closing the window for GLib worker threads that
+   * predate the sandbox call. */
+  __u64 net_access = 0;
+  __u32 restrict_flags = 0;
+#ifdef LANDLOCK_ACCESS_NET_BIND_TCP
+  if (abi >= 4)
+    net_access = LANDLOCK_ACCESS_NET_BIND_TCP
+               | LANDLOCK_ACCESS_NET_CONNECT_TCP;
+#endif
+#ifdef LANDLOCK_RESTRICT_SELF_TSYNC
+  if (abi >= 8)
+    restrict_flags |= LANDLOCK_RESTRICT_SELF_TSYNC;
+#endif
   g_autofree char *webkit_dir = find_webkit_exec_dir ();
   if (webkit_dir) {
     const char *exec_dirs[] = { webkit_dir, "/usr/lib64", "/usr/lib" };
@@ -205,6 +243,7 @@ fw_sandbox_drop_execute (void)
         required[n++] = exec_dirs[i];
     if (n >= 2) {
       ruleset_fd = build_ruleset (make_access | LANDLOCK_ACCESS_FS_EXECUTE,
+                                  net_access, restrict_flags,
                                   required, n);
       exec_dropped = ruleset_fd >= 0;
     }
@@ -214,7 +253,8 @@ fw_sandbox_drop_execute (void)
   }
 
   if (ruleset_fd < 0)
-    ruleset_fd = build_ruleset (make_access, NULL, 0);
+    ruleset_fd = build_ruleset (make_access, net_access, restrict_flags,
+                                NULL, 0);
   if (ruleset_fd < 0)
     return;
 
@@ -224,11 +264,12 @@ fw_sandbox_drop_execute (void)
     return;
   }
 
-  if (fw_landlock_restrict_self (ruleset_fd, 0) != 0) {
+  if (fw_landlock_restrict_self (ruleset_fd, restrict_flags) != 0) {
     FW_TRACE_WINDOW ("landlock_restrict_self failed (errno=%d)", errno);
   } else {
-    FW_TRACE_WINDOW ("landlock applied: dropped %s (abi=%d)",
-                     exec_dropped ? "EXECUTE + MAKE_*" : "MAKE_*", abi);
+    FW_TRACE_WINDOW ("landlock applied: dropped %s%s (abi=%d)",
+                     exec_dropped ? "EXECUTE + MAKE_*" : "MAKE_*",
+                     net_access ? " + TCP bind/connect" : "", abi);
   }
   close (ruleset_fd);
 }

@@ -28,44 +28,6 @@ G_DEFINE_FINAL_TYPE_WITH_CODE (FwReflowDocumentTxt,
 
 /* ── Encoding normalization ───────────────────────────────────────── */
 
-/* Normalize a freshly-read byte buffer to a NUL-terminated UTF-8 string.
- * Detects UTF-16 BOM; otherwise tries UTF-8; falls back to Latin-1 (which
- * never fails on arbitrary bytes). Returns NULL on unrecoverable errors. */
-static char *
-bytes_to_utf8 (const char *data, gsize len)
-{
-  if (len >= 3 && (guchar)data[0] == 0xEF && (guchar)data[1] == 0xBB && (guchar)data[2] == 0xBF) {
-    /* UTF-8 BOM — strip and use the rest. */
-    return g_strndup (data + 3, len - 3);
-  }
-
-  if (len >= 2 && (guchar)data[0] == 0xFF && (guchar)data[1] == 0xFE) {
-    /* UTF-16LE BOM */
-    g_autoptr (GError) e = NULL;
-    char *out = g_convert (data + 2, len - 2, "UTF-8", "UTF-16LE",
-                           NULL, NULL, &e);
-    if (out)
-      return out;
-  }
-
-  if (len >= 2 && (guchar)data[0] == 0xFE && (guchar)data[1] == 0xFF) {
-    /* UTF-16BE BOM */
-    g_autoptr (GError) e = NULL;
-    char *out = g_convert (data + 2, len - 2, "UTF-8", "UTF-16BE",
-                           NULL, NULL, &e);
-    if (out)
-      return out;
-  }
-
-  if (g_utf8_validate_len (data, len, NULL))
-    return g_strndup (data, len);
-
-  /* Last-ditch: Latin-1 always succeeds. */
-  g_autoptr (GError) e = NULL;
-  char *out = g_convert (data, len, "UTF-8", "ISO-8859-1", NULL, NULL, &e);
-  return out;
-}
-
 /* ── Paragraph emitter ────────────────────────────────────────────── */
 
 /* Emit one <p> for the [start, end) chunk after trimming surrounding
@@ -142,7 +104,7 @@ txt_open (FwReflowDocument *doc, const char *path, GError **error)
   if (!g_file_get_contents (path, &raw, &len, error))
     return FALSE;
 
-  g_autofree char *utf8 = bytes_to_utf8 (raw, len);
+  g_autofree char *utf8 = fw_reflow_bytes_to_utf8 (raw, len);
   if (!utf8) {
     g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                  "Could not decode '%s' as text", path);

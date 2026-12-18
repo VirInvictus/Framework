@@ -31,6 +31,8 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | **Parallel Rendering** | Eight independent MuPDF instances render pages across multiple CPU cores with zero shared state. |
 | **Zero-Copy Render** | MuPDF and DjVuLibre both write rendered pixels straight into the cairo surface buffer: no intermediate pixmap, no channel shuffle. |
 | **HiDPI Scaling** | Renders at the native device pixel ratio, so text stays sharp under Wayland fractional scaling. |
+| **Filterable TOC Sidebar** | Both TOC sidebars carry a live filter: type a few letters and the outline narrows to matching chapters, Enter jumps to the top match. |
+| **Kernel-Level Network Deny** | On kernels with Landlock ABI 4+, TCP bind and connect are denied for the whole process tree — a malicious document cannot dial out even if it escapes its parser. |
 | **Async Search with Cached Stext** | Page-by-page scan on a worker thread, surface hits as found. A 900-page textbook warms once (~330 ms) and serves every subsequent search from cached structured text in tens of ms. |
 | **Smart Text Selection** | Double-click selects a word, triple-click selects a line. Drag selection follows reading order across line wraps with per-line highlight rectangles. |
 | **Auto-Reload** | `GFileMonitor` watches the open fixed-layout document: recompile your LaTeX or Typst doc and Framework refreshes automatically, restoring exact scroll position. (Fixed-layout formats only; the reflow/WebKit path does not re-watch yet.) |
@@ -100,8 +102,8 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Fullscreen | F11 |
 | Hide chrome | F12 |
 | Invert colors | Ctrl+I |
-| Rotate clockwise | Ctrl+Shift+Plus |
-| Rotate counterclockwise | Ctrl+Shift+Minus |
+| Rotate clockwise | Ctrl+R |
+| Rotate counterclockwise | Ctrl+Shift+R |
 | Reading ruler | F8 |
 | Magnifying loupe | F7 |
 | Crop margins | F6 |
@@ -132,7 +134,8 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Open file | Ctrl+O |
 | Print | Ctrl+P |
 | Copy selected text | Ctrl+C |
-| Quit | Ctrl+Q, Ctrl+W |
+| Close window | Ctrl+W |
+| Quit | Ctrl+Q |
 | Keyboard shortcuts dialog | Ctrl+?, F1 |
 
 ### Reading (reflow formats)

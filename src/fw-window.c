@@ -70,10 +70,9 @@ struct _FwWindow {
   FwReflowSidebar      *reflow_sidebar; /* reflow TOC (drives the webview) */
   /* WebKitGTK-backed reader (Phase 17). All reflow formats render here
    * (the native block-model renderer was retired in Phase 17.5).
-   * `reflow_via_webview` is TRUE while a reflow document is open, FALSE
+   * `reflow_doc` is non-NULL while a reflow document is open, NULL
    * for fixed-layout; the search and sidebar routing consult it. */
   FwWebView            *webview;
-  gboolean              reflow_via_webview;
   gulong                webview_search_handler;
   GtkScrolledWindow    *sidebar_scroll; /* host for the active sidebar widget */
   GtkLabel             *reflow_page_label;  /* reading % (reflow, Phase 20) */
@@ -261,7 +260,7 @@ update_page_entry (FwWindow *self)
 static void
 update_reflow_progress (FwWindow *self)
 {
-  if (!self->reflow_via_webview || !self->reflow_page_label)
+  if (!self->reflow_doc || !self->reflow_page_label)
     return;
   double frac = fw_webview_get_scroll_fraction (self->webview);
   char buf[16];
@@ -291,7 +290,7 @@ prev_page_clicked (GtkButton *button, gpointer user_data)
 {
   (void) button;
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview)
+  if (self->reflow_doc != NULL && self->webview)
     fw_webview_scroll_by_page (self->webview, -1);
   else
     go_to_page (self, self->current_page - 1);
@@ -302,7 +301,7 @@ next_page_clicked (GtkButton *button, gpointer user_data)
 {
   (void) button;
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview)
+  if (self->reflow_doc != NULL && self->webview)
     fw_webview_scroll_by_page (self->webview, +1);
   else
     go_to_page (self, self->current_page + 1);
@@ -431,7 +430,7 @@ search_toggled (GtkToggleButton *button, gpointer user_data)
   gtk_search_bar_set_search_mode (self->search_bar, active);
   if (active) {
     gtk_widget_grab_focus (GTK_WIDGET (self->search_entry));
-  } else if (self->reflow_via_webview && self->webview) {
+  } else if (self->reflow_doc != NULL && self->webview) {
     fw_webview_clear_search (self->webview);
   } else if (self->search) {
     fw_search_clear (self->search);
@@ -448,7 +447,7 @@ update_search_count_label (FwWindow *self)
 
   int count, current;
   gboolean running = FALSE;
-  if (self->reflow_via_webview && self->webview) {
+  if (self->reflow_doc != NULL && self->webview) {
     /* WebKit's find controller doesn't expose a current-index API; we
      * report only the total.  The header still updates as the user
      * cycles through matches via WebKit's own visual selection. */
@@ -513,7 +512,7 @@ on_search_entry_changed (GtkSearchEntry *entry, gpointer user_data)
   FwWindow *self = FW_WINDOW (user_data);
   const char *text = gtk_editable_get_text (GTK_EDITABLE (entry));
 
-  if (self->reflow_via_webview && self->webview) {
+  if (self->reflow_doc != NULL && self->webview) {
     if (!text || !*text)
       fw_webview_clear_search (self->webview);
     else
@@ -537,7 +536,7 @@ on_search_entry_next (GtkSearchEntry *entry, gpointer user_data)
 {
   (void) entry;
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview)
+  if (self->reflow_doc != NULL && self->webview)
     fw_webview_find_next (self->webview);
   else if (self->search)
     fw_search_next (self->search);
@@ -548,7 +547,7 @@ on_search_entry_previous (GtkSearchEntry *entry, gpointer user_data)
 {
   (void) entry;
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview)
+  if (self->reflow_doc != NULL && self->webview)
     fw_webview_find_previous (self->webview);
   else if (self->search)
     fw_search_prev (self->search);
@@ -567,7 +566,7 @@ search_prev_clicked (GtkButton *button, gpointer user_data)
 {
   (void) button;
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview)
+  if (self->reflow_doc != NULL && self->webview)
     fw_webview_find_previous (self->webview);
   else if (self->search)
     fw_search_prev (self->search);
@@ -578,7 +577,7 @@ search_next_clicked (GtkButton *button, gpointer user_data)
 {
   (void) button;
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview)
+  if (self->reflow_doc != NULL && self->webview)
     fw_webview_find_next (self->webview);
   else if (self->search)
     fw_search_next (self->search);
@@ -588,7 +587,7 @@ static void act_find_next (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
   FwWindow *w = d;
-  if (w->reflow_via_webview && w->webview)
+  if (w->reflow_doc != NULL && w->webview)
     fw_webview_find_next (w->webview);
   else if (w->search)
     fw_search_next (w->search);
@@ -598,7 +597,7 @@ static void act_find_prev (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
   FwWindow *w = d;
-  if (w->reflow_via_webview && w->webview)
+  if (w->reflow_doc != NULL && w->webview)
     fw_webview_find_previous (w->webview);
   else if (w->search)
     fw_search_prev (w->search);
@@ -785,28 +784,30 @@ static void act_zoom_actual(GSimpleAction *a, GVariant *p, gpointer d) {
     set_zoom (w, 1.0);
   }
 }
-static void act_zoom_fit_w (GSimpleAction *a, GVariant *p, gpointer d) { (void)a;(void)p; FwWindow *w=d; int vw=gtk_widget_get_width(GTK_WIDGET(w->scroll)); set_zoom(w, fw_view_fit_width_zoom(w->view, vw)); w->fit_width_active = TRUE; w->last_fit_vw = vw; w->last_fit_vh = gtk_widget_get_height(GTK_WIDGET(w->scroll)); }
-static void act_zoom_fit_p (GSimpleAction *a, GVariant *p, gpointer d) { (void)a;(void)p; FwWindow *w=d; int vw=gtk_widget_get_width(GTK_WIDGET(w->scroll)); int vh=gtk_widget_get_height(GTK_WIDGET(w->scroll)); set_zoom(w, fw_view_fit_page_zoom(w->view, vw, vh)); w->fit_page_active = TRUE; w->last_fit_vw = vw; w->last_fit_vh = vh; }
+static void act_zoom_fit_w (GSimpleAction *a, GVariant *p, gpointer d) { (void)a;(void)p; FwWindow *w=d; if (w->reflow_doc != NULL || !w->view) return; int vw=gtk_widget_get_width(GTK_WIDGET(w->scroll)); set_zoom(w, fw_view_fit_width_zoom(w->view, vw)); w->fit_width_active = TRUE; w->last_fit_vw = vw; w->last_fit_vh = gtk_widget_get_height(GTK_WIDGET(w->scroll)); }
+static void act_zoom_fit_p (GSimpleAction *a, GVariant *p, gpointer d) { (void)a;(void)p; FwWindow *w=d; if (w->reflow_doc != NULL || !w->view) return; int vw=gtk_widget_get_width(GTK_WIDGET(w->scroll)); int vh=gtk_widget_get_height(GTK_WIDGET(w->scroll)); set_zoom(w, fw_view_fit_page_zoom(w->view, vw, vh)); w->fit_page_active = TRUE; w->last_fit_vw = vw; w->last_fit_vh = vh; }
 static void act_next_page  (GSimpleAction *a, GVariant *p, gpointer d) {
   (void)a;(void)p; FwWindow *w=d;
-  if (w->reflow_via_webview && w->webview) fw_webview_scroll_by_page (w->webview, +1);
+  if (w->reflow_doc != NULL && w->webview) fw_webview_scroll_by_page (w->webview, +1);
   else                    go_to_page (w, w->current_page + 1);
 }
 static void act_prev_page  (GSimpleAction *a, GVariant *p, gpointer d) {
   (void)a;(void)p; FwWindow *w=d;
-  if (w->reflow_via_webview && w->webview) fw_webview_scroll_by_page (w->webview, -1);
+  if (w->reflow_doc != NULL && w->webview) fw_webview_scroll_by_page (w->webview, -1);
   else                    go_to_page (w, w->current_page - 1);
 }
 static void act_first_page (GSimpleAction *a, GVariant *p, gpointer d) {
   (void)a;(void)p; FwWindow *w=d;
-  if (w->reflow_via_webview && w->webview) fw_webview_scroll_to_anchor (w->webview, "spine-0");
+  if (w->reflow_doc != NULL && w->webview) fw_webview_scroll_to_anchor (w->webview, "spine-0");
   else                    go_to_page (w, 0);
 }
 static void act_last_page  (GSimpleAction *a, GVariant *p, gpointer d) {
   (void)a;(void)p; FwWindow *w=d;
-  if (w->document) go_to_page (w, fw_document_get_page_count(w->document) - 1);
+  if (w->reflow_doc != NULL && w->webview) fw_webview_scroll_to_end (w->webview);
+  else if (w->document) go_to_page (w, fw_document_get_page_count(w->document) - 1);
 }
 static void act_toggle_sidebar (GSimpleAction *a, GVariant *p, gpointer d) { (void)a;(void)p; FwWindow *w=d; sidebar_clicked(NULL, w); }
+static void act_close_window  (GSimpleAction *a, GVariant *p, gpointer d) { (void)a;(void)p; gtk_window_destroy (GTK_WINDOW (d)); }
 
 static void act_toggle_fullscreen (GSimpleAction *a, GVariant *p, gpointer d)
 {
@@ -1016,50 +1017,128 @@ static void act_save_attachments (GSimpleAction *a, GVariant *p, gpointer d)
  * cairo handles the upscale on the destination side. */
 #define PRINT_DPI_CAP 300.0
 
+/* The print job pins its own document reference and the user's current
+ * rotation at print time: gtk_print_operation_run() runs a nested main
+ * loop, and a GFileMonitor auto-reload firing mid-dialog used to swap
+ * self->document under the job (different document, different page
+ * count, out-of-range renders). Owned by the operation via
+ * g_object_set_data_full. */
+typedef struct {
+  FwDocument *document;   /* strong ref */
+  int         rotation;   /* 0/90/180/270 at print time */
+} PrintJobCtx;
+
+static void
+print_job_ctx_free (gpointer data)
+{
+  PrintJobCtx *job = data;
+  g_clear_object (&job->document);
+  g_free (job);
+}
+
+static PrintJobCtx *
+print_job_from_op (GtkPrintOperation *op)
+{
+  return g_object_get_data (G_OBJECT (op), "fw-print-job");
+}
+
+/* Page size in points after the job's rotation is applied. */
+static void
+print_job_page_pt (PrintJobCtx *job, int page_nr,
+                   double *out_w, double *out_h)
+{
+  double w = 612, h = 792;   /* US Letter fallback */
+  fw_document_get_page_size (job->document, page_nr, &w, &h);
+  if (job->rotation == 90 || job->rotation == 270) {
+    double tmp = w; w = h; h = tmp;
+  }
+  *out_w = w;
+  *out_h = h;
+}
+
 static void
 on_print_begin (GtkPrintOperation *op, GtkPrintContext *ctx,
                 gpointer user_data)
 {
   (void) ctx;
-  FwWindow *self = FW_WINDOW (user_data);
-  if (!self->document) {
-    gtk_print_operation_set_n_pages (op, 0);
+  (void) user_data;
+  PrintJobCtx *job = print_job_from_op (op);
+  gtk_print_operation_set_n_pages (op,
+    job && job->document ? fw_document_get_page_count (job->document) : 0);
+}
+
+/* Landscape pages auto-select landscape paper for their own sheet. */
+static void
+on_print_request_page_setup (GtkPrintOperation *op, GtkPrintContext *ctx,
+                             int page_nr, GtkPageSetup *setup,
+                             gpointer user_data)
+{
+  (void) ctx;
+  (void) user_data;
+  PrintJobCtx *job = print_job_from_op (op);
+  if (!job || !job->document)
     return;
-  }
-  gtk_print_operation_set_n_pages (op, fw_document_get_page_count (self->document));
+  double w, h;
+  print_job_page_pt (job, page_nr, &w, &h);
+  gtk_page_setup_set_orientation (setup,
+    w > h ? GTK_PAGE_ORIENTATION_LANDSCAPE : GTK_PAGE_ORIENTATION_PORTRAIT);
 }
 
 static void
 on_print_draw_page (GtkPrintOperation *op, GtkPrintContext *ctx,
                     int page_nr, gpointer user_data)
 {
-  (void) op;
-  FwWindow *self = FW_WINDOW (user_data);
-  if (!self->document)
+  (void) user_data;
+  PrintJobCtx *job = print_job_from_op (op);
+  if (!job || !job->document)
     return;
 
   cairo_t *cr = gtk_print_context_get_cairo_context (ctx);
   if (!cr)
     return;
 
-  /* Render at the print context's DPI capped at 300 — same surface format
-   * the cache uses, so we get the v0.7 zero-copy MuPDF render path. */
+  /* Printable area in points (72 DPI space). */
+  double ctx_w = gtk_print_context_get_width (ctx);
+  double ctx_h = gtk_print_context_get_height (ctx);
+  if (ctx_w <= 0 || ctx_h <= 0)
+    return;
+
+  double page_w, page_h;
+  print_job_page_pt (job, page_nr, &page_w, &page_h);
+
+  /* Fit-and-center: pages smaller than the paper print 1:1 centered;
+   * pages larger than the paper (posters, landscape on portrait
+   * paper, pixel-sized comic pages) scale down aspect-preserving to
+   * the printable area instead of clipping at the right/bottom edge. */
+  double fit = MIN (ctx_w / page_w, ctx_h / page_h);
+  if (fit > 1.0)
+    fit = 1.0;
+
+  /* Render at the print context's DPI capped at 300 — same surface
+     format the cache uses, so we get the v0.7 zero-copy render path.
+     Oversized pages render at the reduced effective scale so the
+     surface matches what actually lands on paper (no wasted pixels). */
   double dpi = gtk_print_context_get_dpi_x (ctx);
-  if (dpi <= 0)        dpi = 72.0;
-  if (dpi > PRINT_DPI_CAP) dpi = PRINT_DPI_CAP;
-  double zoom = dpi / 72.0;
+  if (dpi <= 0)              dpi = 72.0;
+  if (dpi > PRINT_DPI_CAP)   dpi = PRINT_DPI_CAP;
+  double zoom = (dpi / 72.0) * fit;
 
   cairo_surface_t *surface =
-    fw_document_render_page (self->document, page_nr, zoom, 0);
+    fw_document_render_page (job->document, page_nr, zoom, job->rotation);
   if (!surface) {
     g_warning ("Print: render failed for page %d", page_nr + 1);
     return;
   }
 
-  /* Cairo print context uses points (72 DPI). Source surface is in pixels
-   * at `zoom` magnification — scale down so 1 source pixel maps to 1/zoom
-   * points, which is the correct on-paper size. */
+  /* Surface is in pixels at `zoom`; convert to points. */
+  double surf_w_pt = (double) cairo_image_surface_get_width (surface) / zoom;
+  double surf_h_pt = (double) cairo_image_surface_get_height (surface) / zoom;
+
   cairo_save (cr);
+  /* Center: translate composes in the current (unscaled point) space,
+     so the offsets are plain points — no zoom factor here. */
+  cairo_translate (cr, (ctx_w - surf_w_pt) / 2.0,
+                       (ctx_h - surf_h_pt) / 2.0);
   cairo_scale (cr, 1.0 / zoom, 1.0 / zoom);
   cairo_set_source_surface (cr, surface, 0, 0);
   cairo_paint (cr);
@@ -1067,7 +1146,8 @@ on_print_draw_page (GtkPrintOperation *op, GtkPrintContext *ctx,
 
   cairo_surface_destroy (surface);
 
-  FW_TRACE_WINDOW ("print: page %d rendered at %.0f DPI", page_nr + 1, dpi);
+  FW_TRACE_WINDOW ("print: page %d rendered at %.0f DPI (fit %.2f)",
+                    page_nr + 1, dpi, fit);
 }
 
 static void act_print (GSimpleAction *a, GVariant *p, gpointer d)
@@ -1086,10 +1166,21 @@ static void act_print (GSimpleAction *a, GVariant *p, gpointer d)
     gtk_print_operation_set_job_name (op, base);
   }
 
+  PrintJobCtx *job = g_new0 (PrintJobCtx, 1);
+  job->document = g_object_ref (self->document);
+  job->rotation = self->rotation;
+  g_object_set_data_full (G_OBJECT (op), "fw-print-job", job,
+                          print_job_ctx_free);
+
+  /* Handlers pull the pinned job from the operation, not the window:
+     the window may swap or drop its document while the nested print
+     loop is running. */
   g_signal_connect (op, "begin-print",
-                    G_CALLBACK (on_print_begin), self);
+                    G_CALLBACK (on_print_begin), op);
+  g_signal_connect (op, "request-page-setup",
+                    G_CALLBACK (on_print_request_page_setup), op);
   g_signal_connect (op, "draw-page",
-                    G_CALLBACK (on_print_draw_page), self);
+                    G_CALLBACK (on_print_draw_page), op);
 
   GError *err = NULL;
   gtk_print_operation_run (op,
@@ -1106,6 +1197,12 @@ static void act_copy (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
   FwWindow *w = d;
+  if (w->reflow_doc != NULL && w->webview) {
+    /* The WebView owns its selection; route through WebKit's editing
+       command so Ctrl+C copies selected book text. */
+    fw_webview_copy_selection (w->webview);
+    return;
+  }
   if (!w->view)
     return;
   const char *text = fw_view_get_selected_text (w->view);
@@ -1148,6 +1245,7 @@ prefs_apply_preset (FwWindow *self, const char *preset)
   } else if (g_str_equal (preset, "compact")) {
     g_settings_set_string (self->settings, "reading-font-family",
                            "Atkinson Hyperlegible");
+    g_settings_set_string (self->settings, "reading-monospace-family", "");
     g_settings_set_double (self->settings, "reading-font-size",   11.5);
     g_settings_set_double (self->settings, "reading-line-height", 1.3);
   } else if (g_str_equal (preset, "dyslexic")) {
@@ -1181,6 +1279,26 @@ on_theme_combo_changed (GtkDropDown *row, GParamSpec *pspec, gpointer user_data)
 static const char *const READING_FONT_FAMILIES[] = {
   "Crimson Pro", "Atkinson Hyperlegible", "OpenDyslexic",
 };
+
+/* Mirror reading-font-family into the open dropdown (preset buttons
+ * and the body-entry write the key directly). */
+static void
+on_reading_font_family_setting_changed (GSettings *settings,
+                                        const char *key,
+                                        gpointer user_data)
+{
+  (void) key;
+  GtkWidget *font_dd = GTK_WIDGET (user_data);
+  g_autofree char *family =
+    g_settings_get_string (settings, "reading-font-family");
+  for (guint i = 0; i < G_N_ELEMENTS (READING_FONT_FAMILIES); i++)
+    if (g_strcmp0 (family, READING_FONT_FAMILIES[i]) == 0) {
+      gtk_drop_down_set_selected (GTK_DROP_DOWN (font_dd), i);
+      return;
+    }
+  /* A custom family: the dropdown has no matching row; leave it. */
+}
+
 
 static void
 on_reading_font_combo_changed (GtkDropDown *row, GParamSpec *pspec,
@@ -1245,6 +1363,13 @@ static void act_reading_settings (GSimpleAction *a, GVariant *p, gpointer d)
     }
   g_signal_connect (font_dd, "notify::selected",
                     G_CALLBACK (on_reading_font_combo_changed), self);
+  /* Preset buttons and the free-text entry write the same GSettings key
+     without touching this dropdown; mirror the family back into the
+     picker whenever it changes (the dropdown lives only while the
+     dialog is open, so tie the handler's lifetime to it). */
+  g_signal_connect_object (self->settings, "changed::reading-font-family",
+                           G_CALLBACK (on_reading_font_family_setting_changed),
+                           font_dd, 0);
   gtk_list_box_append (g_font, fw_value_row ("Reading font", NULL, font_dd));
 
   GtkWidget *body_entry = gtk_entry_new ();
@@ -1336,7 +1461,8 @@ static void act_shortcuts (GSimpleAction *a, GVariant *p, gpointer d)
   GtkListBox *g_file = fw_pref_group (page, "File", NULL);
   add_shortcut_row (g_file, "Open",  "<Control>o");
   add_shortcut_row (g_file, "Print", "<Control>p");
-  add_shortcut_row (g_file, "Quit",  "<Control>q <Control>w");
+  add_shortcut_row (g_file, "Close window", "<Control>w");
+  add_shortcut_row (g_file, "Quit",  "<Control>q");
 
   GtkListBox *g_nav = fw_pref_group (page, "Navigation", NULL);
   add_shortcut_row (g_nav, "Next page",     "Page_Down");
@@ -1353,8 +1479,8 @@ static void act_shortcuts (GSimpleAction *a, GVariant *p, gpointer d)
   add_shortcut_row (g_zoom, "Actual size",              "<Control>0");
   add_shortcut_row (g_zoom, "Fit width",                "<Control>1");
   add_shortcut_row (g_zoom, "Fit page",                 "<Control>2");
-  add_shortcut_row (g_zoom, "Rotate clockwise",         "<Control><Shift>plus");
-  add_shortcut_row (g_zoom, "Rotate counter-clockwise", "<Control><Shift>minus");
+  add_shortcut_row (g_zoom, "Rotate clockwise",         "<Control>r");
+  add_shortcut_row (g_zoom, "Rotate counter-clockwise", "<Control><Shift>r");
 
   GtkListBox *g_search = fw_pref_group (page, "Search", NULL);
   add_shortcut_row (g_search, "Find",          "<Control>f");
@@ -1394,6 +1520,39 @@ static void act_properties (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a; (void)p;
   FwWindow *self = d;
+
+  /* Reflow documents carry their own metadata table (title, author,
+     publisher, language, format) — previously Ctrl+I silently did
+     nothing for every ebook format. */
+  if (self->reflow_doc) {
+    GtkBox *rpage = NULL;
+    GtkWindow *rdlg = fw_dialog_new (GTK_WINDOW (self), "Document Properties",
+                                     480, 560, &rpage);
+    GHashTable *rmeta = fw_reflow_document_get_metadata (self->reflow_doc);
+    GtkListBox *rdoc = fw_pref_group (rpage, "Document", NULL);
+    if (rmeta) {
+      add_property_row (rdoc, "Title",     g_hash_table_lookup (rmeta, "title"));
+      add_property_row (rdoc, "Author",    g_hash_table_lookup (rmeta, "author"));
+      add_property_row (rdoc, "Publisher", g_hash_table_lookup (rmeta, "publisher"));
+      add_property_row (rdoc, "Language",  g_hash_table_lookup (rmeta, "language"));
+      add_property_row (rdoc, "Format",    g_hash_table_lookup (rmeta, "format"));
+    }
+    GtkListBox *rfile = fw_pref_group (rpage, "File", NULL);
+    if (self->file_path) {
+      g_autofree char *rbasename = g_path_get_basename (self->file_path);
+      add_property_row (rfile, "Filename", rbasename);
+      GStatBuf rst;
+      if (g_stat (self->file_path, &rst) == 0) {
+        g_autofree char *rsize = g_format_size ((guint64) rst.st_size);
+        add_property_row (rfile, "Size", rsize);
+      }
+      add_property_row (rfile, "Location", self->file_path);
+    }
+    gtk_window_present (rdlg);
+    if (rmeta) g_hash_table_unref (rmeta);
+    return;
+  }
+
   if (!self->document) return;
 
   GtkBox *page = NULL;
@@ -1523,6 +1682,17 @@ on_key_pressed (GtkEventControllerKey *controller,
 {
   (void) controller; (void) keycode; (void) state;
   FwWindow *self = FW_WINDOW (user_data);
+
+  /* Escape exits fullscreen (spec §3.6) — unless the search bar is
+     open, where Escape means close-search and the search UI handles
+     it. Works in both pipelines. */
+  if (keyval == GDK_KEY_Escape &&
+      gtk_window_is_fullscreen (GTK_WINDOW (self)) &&
+      !(self->search_bar &&
+        gtk_search_bar_get_search_mode (self->search_bar))) {
+    gtk_window_unfullscreen (GTK_WINDOW (self));
+    return TRUE;
+  }
 
   if (!self->view)
     return FALSE;
@@ -1937,7 +2107,7 @@ fw_window_constructed (GObject *object)
   /* Keep the header bar's search count label fresh when WebKit's find
    * controller reports a new match total.  on_webview_search_changed
    * defers to update_search_count_label, which already knows how to
-   * read out of self->webview when reflow_via_webview is TRUE. */
+   * read out of self->webview while a reflow document is open. */
   self->webview_search_handler = g_signal_connect_swapped (
     self->webview, "search-changed",
     G_CALLBACK (update_search_count_label), self);
@@ -2045,6 +2215,7 @@ fw_window_constructed (GObject *object)
     { .name = "print",         .activate = act_print },
     { .name = "save-attachments",  .activate = act_save_attachments },
     { .name = "properties",        .activate = act_properties },
+    { .name = "close",             .activate = act_close_window },
     { .name = "reading-settings",  .activate = act_reading_settings },
     { .name = "show-help-overlay", .activate = act_shortcuts },
     { .name = "about",             .activate = act_about },
@@ -2289,7 +2460,7 @@ on_reflow_sidebar_anchor_requested (FwReflowSidebar *bar G_GNUC_UNUSED,
                                     gpointer         user_data)
 {
   FwWindow *self = FW_WINDOW (user_data);
-  if (self->reflow_via_webview && self->webview) {
+  if (self->reflow_doc != NULL && self->webview) {
     /* TOC anchors land at the DOM id of the matching element.  Within
      * a stitched-spine document, EPUB-side IDs (chapter1, sec1.3, …)
      * are preserved verbatim by epub_produce_html, so the same anchor
@@ -2467,14 +2638,13 @@ fw_window_close_active_document (FwWindow *self)
   fw_sidebar_set_toc (self->sidebar, NULL);
   fw_reflow_sidebar_set_toc (self->reflow_sidebar, NULL);
 
-  if (self->webview && self->reflow_via_webview) {
+  if (self->webview && self->reflow_doc != NULL) {
     /* Clear the WebView's content and drop the image/resource-table
      * refs so the next document doesn't pick up stale URIs. */
     fw_webview_load_html (self->webview, "<html><body></body></html>",
                           NULL, NULL);
   }
-  self->reflow_via_webview = FALSE;
-  g_clear_object (&self->reflow_doc);
+    g_clear_object (&self->reflow_doc);
 
   g_clear_pointer (&self->file_path, g_free);
 }
@@ -2504,7 +2674,7 @@ reading_theme_colors (FwWindow *self,
 static void
 apply_reading_style (FwWindow *self)
 {
-  if (!self->reflow_via_webview || !self->webview)
+  if (!self->reflow_doc || !self->webview)
     return;
 
   g_autofree char *family = g_settings_get_string (self->settings,
@@ -2597,7 +2767,6 @@ fw_window_open_reflow (FwWindow *self, const char *path)
 
   fw_webview_load_html (self->webview, html, images,
                         fw_reflow_document_get_resources (doc));
-  self->reflow_via_webview = TRUE;
   apply_reading_style (self);        /* font + theme; queues until load */
   if (images)
     g_hash_table_unref (images);     /* fw_webview_load_html took a ref */
@@ -2891,7 +3060,7 @@ fw_window_save_state (FwWindow *self)
 
   /* Reflow path (every ebook format): persist the cached reading
    * position from the WebView. */
-  if (self->reflow_via_webview && self->webview) {
+  if (self->reflow_doc != NULL && self->webview) {
     const char *pos = fw_webview_get_cached_position (self->webview);
     FwDocumentState state = {
       .page            = 0,
@@ -2900,7 +3069,6 @@ fw_window_save_state (FwWindow *self)
       .zoom_mode       = (char *) "webview",
       .view_mode       = (char *) "webview",
       .rotation        = 0,
-      .reflow_block    = -1,
       .webview_pos     = (char *) pos,
     };
     fw_state_save (self->file_path, &state);
@@ -2933,7 +3101,6 @@ fw_window_save_state (FwWindow *self)
                                               : (char *) "manual",
     .view_mode       = (char *) "continuous",
     .rotation        = self->rotation,
-    .reflow_block    = -1,
   };
 
   fw_state_save (self->file_path, &state);

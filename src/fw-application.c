@@ -172,7 +172,7 @@ fw_application_startup (GApplication *app)
   /* Accelerators — registered here because the app object is needed */
   struct { const char *action; const char *accels[4]; } shortcuts[] = {
     { "app.open",            { "<Control>o", NULL } },
-    { "app.quit",            { "<Control>q", "<Control>w", NULL } },
+    { "app.quit",            { "<Control>q", NULL } },
     { "win.zoom-in",         { "<Control>plus", "<Control>equal", NULL } },
     { "win.zoom-out",        { "<Control>minus", NULL } },
     { "win.zoom-actual",     { "<Control>0", NULL } },
@@ -198,8 +198,9 @@ fw_application_startup (GApplication *app)
     { "win.nav-forward",     { "<Alt>Right", NULL } },
     { "win.go-to-page",      { "<Control>g", NULL } },
     { "win.invert-colors",   { "<Control>i", NULL } },
-    { "win.rotate-cw",       { "<Control><Shift>plus", NULL } },
-    { "win.rotate-ccw",      { "<Control><Shift>minus", NULL } },
+    { "win.rotate-cw",       { "<Control>r", NULL } },
+    { "win.rotate-ccw",      { "<Control><Shift>r", NULL } },
+    { "win.close",           { "<Control>w", NULL } },
     { "win.copy",            { "<Control>c", NULL } },
     { "win.print",            { "<Control>p", NULL } },
     { "win.show-help-overlay",{ "<Control>question", "F1", NULL } },

@@ -50,18 +50,10 @@ G_DEFINE_FINAL_TYPE_WITH_CODE (FwReflowDocumentFb2,
 
 /* ── XLink helper — read href in any namespace prefix form ───── */
 
-static const char *
+static char *
 fb2_get_href (xmlNode *n)
 {
-  /* FB2 uses xlink:href; some files declare it as `l:href`. Match
-   * whichever is present. */
-  for (xmlAttr *a = n->properties; a; a = a->next) {
-    const char *name = (const char *)a->name;
-    if ((g_str_equal (name, "href") || g_ascii_strcasecmp (name, "href") == 0)
-        && a->children)
-      return (const char *)a->children->content;
-  }
-  return NULL;
+  return fw_reflow_xml_get_attr_ci (n, "href");
 }
 
 /* ── Forward decls ────────────────────────────────────────────── */
@@ -180,13 +172,7 @@ fb2_walk_binaries (FwReflowDocumentFb2 *self, xmlNode *root)
       continue;
     }
 
-    const char *id = NULL;
-    for (xmlAttr *a = n->properties; a; a = a->next) {
-      if (g_ascii_strcasecmp ((const char *)a->name, "id") == 0 && a->children) {
-        id = (const char *)a->children->content;
-        break;
-      }
-    }
+    g_autofree char *id = fw_reflow_xml_get_attr_ci (n, "id");
     if (!id) continue;
 
     g_autofree char *b64 = fb2_node_text (n);
@@ -216,13 +202,7 @@ fb2_collect_toc (FwReflowDocumentFb2 *self, xmlNode *node)
     g_autofree char *lname = g_ascii_strdown ((const char *)n->name, -1);
 
     if (g_str_equal (lname, "section")) {
-      const char *id = NULL;
-      for (xmlAttr *a = n->properties; a; a = a->next) {
-        if (g_ascii_strcasecmp ((const char *)a->name, "id") == 0 && a->children) {
-          id = (const char *)a->children->content;
-          break;
-        }
-      }
+      g_autofree char *id = fw_reflow_xml_get_attr_ci (n, "id");
       if (id && *id) {
         for (xmlNode *c = n->children; c; c = c->next) {
           if (c->type != XML_ELEMENT_NODE) continue;
@@ -399,13 +379,10 @@ fb2_html_inline_tag (const char *l)
   return NULL;
 }
 
-static const char *
+static char *
 fb2_attr_id (xmlNode *n)
 {
-  for (xmlAttr *a = n->properties; a; a = a->next)
-    if (g_ascii_strcasecmp ((const char *) a->name, "id") == 0 && a->children)
-      return (const char *) a->children->content;
-  return NULL;
+  return fw_reflow_xml_get_attr_ci (n, "id");
 }
 
 static void fb2_emit_node     (GString *out, xmlNode *n, Fb2HtmlCtx *ctx, int depth);
@@ -453,7 +430,7 @@ fb2_emit_node (GString *out, xmlNode *n, Fb2HtmlCtx *ctx, int depth)
   g_autofree char *l = g_ascii_strdown ((const char *) n->name, -1);
 
   if (g_str_equal (l, "section")) {
-    const char *id = fb2_attr_id (n);
+    g_autofree char *id = fb2_attr_id (n);
     g_string_append (out, "<section");
     if (id && *id) {
       g_autofree char *e = g_markup_escape_text (id, -1);
@@ -495,7 +472,7 @@ fb2_emit_node (GString *out, xmlNode *n, Fb2HtmlCtx *ctx, int depth)
     return;
   }
   if (g_str_equal (l, "image")) {
-    const char *href = fb2_get_href (n);
+    g_autofree char *href = fb2_get_href (n);
     const char *id = href ? (href[0] == '#' ? href + 1 : href) : NULL;
     if (id && ctx->image_bytes && g_hash_table_contains (ctx->image_bytes, id)) {
       g_autofree char *e = g_markup_escape_text (id, -1);
@@ -511,7 +488,7 @@ fb2_emit_node (GString *out, xmlNode *n, Fb2HtmlCtx *ctx, int depth)
      * WebView policy hook routes external clicks to the browser.
      * Script schemes are refused — FB2 bypasses the shared
      * fw_reflow_html_process scrub. */
-    const char *href = fb2_get_href (n);
+    g_autofree char *href = fb2_get_href (n);
     if (href && *href && !fw_reflow_url_is_script (href)) {
       g_autofree char *e = g_markup_escape_text (href, -1);
       g_string_append_printf (out, "<a href=\"%s\">", e);

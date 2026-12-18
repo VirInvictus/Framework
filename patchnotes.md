@@ -2,6 +2,19 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.11 (2026-12-18): Filter TOC sidebars, close reflow gaps, and harden the sandbox
+
+### Added
+
+* **A live filter for both TOC sidebars (F9).** Both the fixed-layout and the reflow outline sidebars gain a filter entry: typing narrows the list to matching chapters as you type (case-insensitive substring; tree chapters stay visible when a nested section matches), Enter jumps to the top match, Escape clears. Documents without a TOC keep the clean placeholder. The fixed-layout tree rebuilds its visible items from a pristine copy per keystroke (no filter list model over tree rows); the reflow list does the same over its flat store (#25).
+
+### Changed
+
+* **Reflow mode catches up with fixed layout.** Document Properties (Ctrl+I menu → Properties) now works for EPUB/MOBI/AZW3/FB2/TXT/Markdown using the reflow document's own metadata (title, author, publisher, language, format) plus the file details; End jumps to the end of the book; Ctrl+C copies the WebView's selection through WebKit's editing command; fit-width/fit-page no longer silently mutate the hidden fixed-layout view; the compact reading preset resets the monospace family like the other presets, and the font dropdown follows preset-button and free-text changes live. Keyboard fixes per spec §3.6 and tiling-WM sanity: Escape exits fullscreen (when search is closed), Ctrl+W closes the focused window instead of quitting everything (Ctrl+Q still quits), and rotate moves to Ctrl+R / Ctrl+Shift+R, freeing Ctrl+Plus for zoom on US layouts. Printing scales landscape and oversized pages (posters, pixel-sized comic pages) to fit the printable area centered instead of clipping, auto-selects landscape paper for landscape pages, and pins its own document reference so an auto-reload mid-print-dialog cannot swap the document or page count under the job (#21, #22).
+* **The sandbox denies TCP at the syscall boundary.** On kernels with Landlock ABI 4+ (Linux 6.7+), the sandbox now handles `net_tcp_bind` and `net_tcp_connect`: a document exploiting a parser cannot dial out, giving the WebView's compiled content filter kernel-level backup. Wayland, D-Bus and AF_UNIX paths are unaffected; TCP-reached print queues (network printers, localhost:631 cupsd setups) become unreachable — `FW_NO_LANDLOCK=1` restores them. On ABI 8+, `LANDLOCK_RESTRICT_SELF_TSYNC` makes GLib worker threads that predate the sandbox inherit the restrictions too. Verified live on ABI 11: the app opens and renders documents with the deny applied (#26).
+* **Shared helpers replace drifted duplicates.** The eight raw `attr->children->content` attribute reads across the EPUB/FB2/MOBI parsers (which truncated at the first XML entity) go through one entity-safe helper; TXT and Markdown share one byte decoder that validates UTF-8 after a BOM strip, unwraps UTF-16 BOMs, falls back to Latin-1, and strips embedded NULs (Markdown text with a stray NUL no longer silently truncates the page); `FwView`'s four copies of the scroll-anchor capture/restore idiom collapse into one pair of helpers; and the HTML emit paths guard the `xmlBufferContent` NULL case. Behavior is preserved; entity-bearing EPUB chapter links are fixed as a side effect (#27).
+* **Dead legacy artifacts removed.** `tests/corpus.json` (a manifest nothing ever read), `FwDocumentState.reflow_block` (a write-only -1 from the deleted block-model renderer; old state.json entries with the key keep loading), `FwWindow.reflow_via_webview` (always equal to `reflow_doc != NULL`; the one invariant replaces it), and `FwSidebar.suppress_select_signal` (written, never read) are gone. Docs updated to match (#28).
+
 ## v1.0.10 (2026-12-18): Reconcile docs with code and prune superseded files
 
 ### Changed

@@ -566,7 +566,7 @@ framework/
 ```
 
 The stress/bench harness is gated by `-Dstress=true` (Phase 12, shipped):
-`meson_options.txt` at the root, `tests/` with `corpus.json`, `stress/`
+`meson_options.txt` at the root, `tests/` with `stress/`
 (the stress tests and the bench-* benchmarks), and `scripts/`.
 
 ### 8.2 Naming Conventions
