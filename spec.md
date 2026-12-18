@@ -187,7 +187,7 @@ Slim flat `GtkHeaderBar` promoted to the window titlebar (v0.80.0; was `AdwHeade
 
 | Control | Type | Behavior |
 |---------|------|----------|
-| Sidebar toggle | GtkButton | Toggles the floating TOC sidebar (F9). Icon: `view-sidebar-symbolic` |
+| Sidebar toggle | GtkButton | Toggles the floating TOC sidebar (F9). Icon: `sidebar-show-symbolic` |
 | Zoom out | GtkButton | Decrease zoom by 10% (or step through preset levels). Icon: `zoom-out-symbolic` |
 | Zoom level | GtkEntry | Shows current zoom as "125%". User can type a number and press Enter. Validates input (clamp 10%-1000%). Width: ~5em |
 | Zoom in | GtkButton | Increase zoom by 10%. Icon: `zoom-in-symbolic` |
@@ -206,7 +206,10 @@ Slim flat `GtkHeaderBar` promoted to the window titlebar (v0.80.0; was `AdwHeade
 | Previous page | GtkButton | Go to previous page. Icon: `go-up-symbolic` |
 | Next page | GtkButton | Go to next page. Icon: `go-down-symbolic` |
 | Search toggle | GtkToggleButton | Shows/hides search bar. Icon: `edit-find-symbolic` |
+| Reflow page label | GtkLabel | In reflow mode replaces the page entry: shows "42%" reading progress, width ~140px |
 | Primary menu | GtkMenuButton | App menu (see 3.4). Icon: `open-menu-symbolic` |
+
+In reflow mode the previous/next page buttons swap to `go-previous-symbolic` / `go-next-symbolic` (page turns become left/right); the fixed-layout chrome restores on switching back.
 
 ### 3.2 TOC Sidebar
 
@@ -243,7 +246,7 @@ Custom `GtkWidget` subclass responsible for laying out and painting rendered pag
 1. `FrameworkView` determines which pages are visible in the current scroll position
 2. Requests rendered surfaces from `FrameworkCache`
 3. If cache hit → paint immediately via `gtk_snapshot_append_texture`
-4. If cache miss → paint placeholder (light gray rect with page number), queue priority render
+4. If cache miss → paint a plain gray placeholder rect, queue priority render
 5. Search highlights painted as semi-transparent overlay rectangles on top of page surfaces
 6. Link regions stored for cursor change and click handling
 
@@ -251,7 +254,7 @@ Custom `GtkWidget` subclass responsible for laying out and painting rendered pag
 
 - Kinetic momentum scrolling via `GtkScrolledWindow`, on by default (`kinetic-scrolling` GSettings key, standard GTK behavior since v0.25.0)
 - Scroll position saved/restored per document
-- Page gap: 8px (scaled) between pages in continuous mode
+- Page gap: 8px (unscaled) between pages in continuous mode (0 in webtoon mode)
 
 **Selection and copy:**
 
@@ -263,7 +266,7 @@ Custom `GtkWidget` subclass responsible for laying out and painting rendered pag
 **Link handling:**
 
 - Internal links (to other pages): navigate on click
-- External links (URLs): open in default browser via `g_app_info_launch_default_for_uri`
+- External links (URLs): open in default browser via `GtkUriLauncher` (fixed and reflow views)
 - Cursor changes to pointer hand over link areas
 
 ### 3.4 Primary Menu
@@ -429,6 +432,8 @@ Framework registers as a handler for the above MIME types via its `.desktop` fil
 ### 5.3 File Open
 
 - Command line: `framework [FILE...]`: each file opens in its own window
+- `--version` / `-v`: print the version and exit
+- `--self-test [FILE]`: five-second smoke gate for CI / Flatpak builds (opens one document headlessly and reports)
 - GtkFileDialog with filter for supported formats
 - Drag-and-drop onto window opens the file through the same open path as Ctrl+O, replacing the current document in that window (decided in code, v0.10: the `GtkDropTarget` hands the file to `fw_window_open_file`; single-document-per-window means one document per window, so a new file replaces the old rather than opening a second window)
 
@@ -517,7 +522,7 @@ framework/
 ├── meson.build                 # top-level (project version lives here)
 ├── io.github.virinvictus.framework.yml   # Flatpak manifest (root, per Flathub convention)
 ├── src/
-│   ├── meson.build             # framework_sources list; no glob, add new files explicitly
+│   ├── meson.build             # framework_lib_sources list; no glob, add new files explicitly
 │   ├── main.c                  # entry point, GtkApplication setup
 │   ├── fw-application.c/h      # FwApplication (single-instance GtkApplication)
 │   ├── fw-theme.c/h            # owned stylesheet + portal color-scheme reader
@@ -530,6 +535,7 @@ framework/
 │   ├── fw-document-cbr.c/h     # libarchive backend (CBR, plus any RAR/7z/tar of images)
 │   ├── fw-comicinfo.c/h        # ComicInfo.xml metadata extraction (comic properties)
 │   ├── fw-webview.c/h          # WebKitWebView reflow renderer + framework-img: scheme
+│   ├── fw-reflow-sidebar.c/h   # Reflow TOC sidebar (flat GtkListView)
 │   ├── fw-reflow-document.c/h  # FwReflowDocument interface + reflow factory
 │   ├── fw-reflow-html.c/h      # Shared reading CSS + HTML emit helpers (reflow)
 │   ├── fw-reflow-document-{epub,mobi,fb2,txt,md}.c/h  # per-format reflow backends
@@ -548,7 +554,7 @@ framework/
 │   ├── io.github.virinvictus.framework.metainfo.xml.in
 │   ├── io.github.virinvictus.framework.gschema.xml
 │   ├── style.css               # owned Kanagawa stylesheet (v0.80.0)
-│   ├── fonts/                  # bundled reading fonts (Crimson Pro chain)
+│   ├── fonts/                  # bundled reading fonts (Atkinson Hyperlegible, Crimson Pro, OpenDyslexic)
 │   ├── screenshots/            # the four AppStream captures
 │   └── icons/
 │       └── hicolor/
@@ -627,7 +633,7 @@ Dark-mode display for reading in low-light environments:
 | Condition | Behavior |
 |-----------|----------|
 | File not found | `GtkAlertDialog` with error message |
-| Unsupported format | `GtkAlertDialog`: "Framework cannot open this file type" |
+| Unsupported format | `GtkAlertDialog` titled "Cannot Open Document" with detail "Unsupported file type: <ext>" |
 | Corrupted document | Attempt to open; if MuPDF/DjVuLibre returns error, show `GtkAlertDialog` with the error details |
 | Render failure (single page) | Show error placeholder for that page, continue rendering others |
 | Out of memory (pre-cache) | Degrade gracefully: stop pre-caching remaining pages, render on-demand. Log warning |
@@ -649,7 +655,7 @@ Explicitly out of scope for v1.0 and likely forever:
 
 ## 14. Future Considerations (post-1.0 / v1.x)
 
-These are explicitly deferred. 1.0 has shipped, so deferral is now ranking, not timing: the ranked post-1.0 lane is Phase 21 in `roadmap.md`, and Phase status there is the source of truth. phases 11–14 detail the borrows, layout shifts, and UX polish targeted post-1.0.
+These are explicitly deferred. 1.0 has shipped, so deferral is now ranking, not timing: the ranked post-1.0 lane is Phase 21 in `roadmap.md`, and Phase status there is the source of truth.
 
 - **Thumbnail sidebar** (alternative sidebar mode alongside TOC).
 - **Annotations** (highlight, underline; stored externally, not modifying the document).

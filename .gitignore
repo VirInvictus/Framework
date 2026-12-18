@@ -26,7 +26,6 @@ subprojects/
 *.a
 
 # Vendored reference repos for Phase 13.1 reflow rewrite
-# (see CLAUDE.md "Reference repos" and docs/foliate-rewrite.md). The
 # other seven repos (zathura, zathura-mupdf, sumatrapdf, sioyek,
 # plato, yacreader, mcomix) were removed in v0.39.0 after their
 # patterns were extracted — see roadmap.md and patchnotes.md v0.39.0.

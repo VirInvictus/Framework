@@ -27,17 +27,17 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 |---------|-------------|
 | **Velocity Engine** | Render queue dispatch driven by scroll velocity, with mid-render `fz_cookie` abort on PDFs so workers can bail in milliseconds when the user has already moved on. |
 | **Three-Tier Cache** | Persistent thumbnails, parsed page handles, and rendered surfaces with bytes-aware eviction (default 512 MB cap, tunable via `FW_CACHE_BYTES_CAP_MB`). |
-| **Sort-Function Priority Dispatch** | `g_thread_pool_set_sort_function` reorders the render queue by `last_view_time` so the most recently prioritized page runs next. The viewport always wins. |
+| **Priority Dispatch** | The render queue reorders itself continuously so the most recently viewed page renders next. The viewport always wins. |
 | **Parallel Rendering** | Eight independent MuPDF instances render pages across multiple CPU cores with zero shared state. |
 | **Zero-Copy Render** | MuPDF and DjVuLibre both write rendered pixels straight into the cairo surface buffer: no intermediate pixmap, no channel shuffle. |
-| **HiDPI Scaling** | Renders at the native device pixel ratio (fractional-scale sharpness is wired end to end; a final eyeball at 1.25x/1.5x on a real scaled display is still on the checklist). |
+| **HiDPI Scaling** | Renders at the native device pixel ratio, so text stays sharp under Wayland fractional scaling. |
 | **Async Search with Cached Stext** | Page-by-page scan on a worker thread, surface hits as found. A 900-page textbook warms once (~330 ms) and serves every subsequent search from cached structured text in tens of ms. |
 | **Smart Text Selection** | Double-click selects a word, triple-click selects a line. Drag selection follows reading order across line wraps with per-line highlight rectangles. |
 | **Auto-Reload** | `GFileMonitor` watches the open fixed-layout document: recompile your LaTeX or Typst doc and Framework refreshes automatically, restoring exact scroll position. (Fixed-layout formats only; the reflow/WebKit path does not re-watch yet.) |
 | **Document Properties** | Per-document metadata dialog (title, author, dates, format, page count, file size) backed by a `get_metadata` interface method. |
 | **Comic Layouts** | Manga mode (RTL nav), Webtoon mode (zero-gap continuous strip), and Facing Pages (two-up with cover standalone), composable, layout-anchor-preserving, and live-toggleable from the menu or F4/F5/F10. |
-| **Reflowable formats via WebKitGTK** | EPUB, MOBI/AZW3, FB2, TXT, and Markdown render through WebKitGTK (Phase 17): real text reflow with a serif reading font, light/sepia/dark themes, and live typography. The foliate-js-derived parsers (EPUB/MOBI/AZW3/FB2) and md4c (Markdown) feed stitched HTML to the WebView. Falls back to MuPDF fixed layout if an ebook won't parse. |
-| **Publisher styles, kept in their place** | EPUB and KF8/AZW3 books render with their own stylesheets and de-obfuscated embedded fonts (v0.79/0.82), toggleable live; when a dark theme is active, author-set light backgrounds and dark text get a lightness transform so publisher CSS never glares. Your reading theme and typography always win. |
+| **Reflowable formats via WebKitGTK** | EPUB, MOBI/AZW3, FB2, TXT, and Markdown render through WebKitGTK real text reflow with reading fonts (three families bundled, including two accessibility-oriented ones), light/sepia/dark themes, and a reading-settings dialog with one-tap presets. The foliate-js-derived parsers (EPUB/MOBI/AZW3/FB2) and md4c (Markdown) feed stitched HTML to the WebView. Falls back to MuPDF fixed layout if an ebook won't parse. |
+| **Publisher styles, kept in their place** | EPUB and KF8/AZW3 books render with their own stylesheets and de-obfuscated embedded fonts, toggleable live; when a dark theme is active, author-set light backgrounds and dark text get a lightness transform so publisher CSS never glares. Your reading theme and typography always win. |
 | **Reading progress for ebooks** | The header shows a live percentage while you read any reflow format, in the slot where fixed-layout documents show the page number (v0.83.0). |
 | **Comic metadata (ComicInfo.xml)** | Comics carrying a `ComicInfo.xml` sidecar fill Document Properties: series, number, volume, writer, penciller, publisher, genre (v0.83.0). |
 | **Distraction-free mode** | F12 hides the titlebar (and the TOC if open) without leaving the window; F11 fullscreen remains separate (v0.81.0). |
@@ -100,6 +100,8 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Fullscreen | F11 |
 | Hide chrome | F12 |
 | Invert colors | Ctrl+I |
+| Rotate clockwise | Ctrl+Shift+Plus |
+| Rotate counterclockwise | Ctrl+Shift+Minus |
 | Reading ruler | F8 |
 | Magnifying loupe | F7 |
 | Crop margins | F6 |
@@ -119,6 +121,8 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Find | Ctrl+F |
 | Next match | F3 |
 | Previous match | Shift+F3 |
+| Next match (search bar) | Enter |
+| Previous match (search bar) | Shift+Enter |
 | Close search | Escape |
 
 ### General
@@ -131,6 +135,16 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Quit | Ctrl+Q, Ctrl+W |
 | Keyboard shortcuts dialog | Ctrl+?, F1 |
 
+### Reading (reflow formats)
+
+| Action | Shortcut |
+|--------|----------|
+| Turn page forward | Right, Page Down |
+| Turn page back | Left, Page Up |
+| Larger text | Ctrl+Plus, Ctrl+Scroll Up |
+| Smaller text | Ctrl+Minus, Ctrl+Scroll Down |
+| Reset text size | Ctrl+0 |
+
 You can also drop a file directly onto the window to open it.
 
 ## Requirements
@@ -140,7 +154,7 @@ You can also drop a file directly onto the window to open it.
 | Dependency | Purpose |
 |------------|---------|
 | gtk4 (4.16+) | UI toolkit (plain GTK4; libadwaita dropped in v0.80.0) |
-| mupdf (1.24+) | PDF / CBZ / XPS rendering (and fallback ebook layout) |
+| mupdf (1.24+) | PDF / CBZ / CB7 / CBT / XPS rendering (and fallback ebook layout) |
 | djvulibre (3.5.28+) | DjVu rendering |
 | libarchive (3.6+) | CBR (RAR) decompression and EPUB (ZIP) reading |
 | libxml-2.0 (2.9+) | XHTML / FB2 / OPF parsing for the reflow parsers |
@@ -230,7 +244,7 @@ Copyright © 2009–2024 pwmt.org. Licensed [Zlib](https://github.com/pwmt/zathu
 
 zathura-pdf-mupdf's zero-copy `MuPDF`→`cairo` pipeline is the textbook minimalist implementation; the parent zathura project's render scheduler is the GLib-native blueprint Framework's cache mirrors.
 
-- **Zero-copy MuPDF render** (v1.6; `src/fw-document-pdf.c:render_page_direct`): constructs the MuPDF pixmap *around* the cairo surface buffer via `fz_new_pixmap_with_bbox_and_data` + `fz_device_bgr`, eliminating the channel-shuffle loop entirely. Pattern from `zathura-pdf-mupdf/render.c`.
+- **Zero-copy MuPDF render** (pre-1.0; `src/fw-document-pdf.c`): constructs the MuPDF pixmap *around* the cairo surface buffer via `fz_new_pixmap_with_bbox_and_data` + `fz_device_bgr`, eliminating the channel-shuffle loop entirely. Pattern from `zathura-pdf-mupdf/render.c`.
 - **Cached `fz_stext_page` per page** (v0.18; `src/fw-document-pdf.c:pdf_get_or_extract_stext`): lazy per-document cache populated on first text-related call. Search across 901 pages: 332 ms cold → 48 ms warm (6.85× speedup). Pattern from `zathura-pdf-mupdf/page.c`.
 - **`g_thread_pool_set_sort_function` priority dispatch** (v0.14; `src/fw-cache.c:render_job_compare`): the pool reorders queued jobs by `last_view_time` so the most recently prioritized page runs next. Pattern from `zathura/render.c:94`.
 - **Hue-preserving recolor** (v0.22; `src/fw-view.c` snapshot path): luminance-aware affine that flips the lightness axis while preserving each pixel's chromatic offset. Red diagrams stay red on a dark background. Conceptually similar to `zathura/render.c`'s `colorumax` HSL recolor, reduced to a 4×4 GSK matrix.
@@ -250,12 +264,12 @@ Copyright © John Factotum. Foliate licensed [GPL-3.0-or-later](https://github.c
 
 Foliate is the serious GNOME ebook reader; foliate-js is its parser library. The Phase 13.1 reflow rewrite is built on Foliate's architecture and ports format parsers from foliate-js into C. (Earlier patchnotes from v0.40.0 onward call this work "Fractal-style"; that was a slip, since the actual reference Brandon meant was always Foliate. The architectural pattern is correct; the name was wrong.)
 
-- **`GListModel`-of-blocks + `GtkSignalListItemFactory` + per-row widget pattern** (v0.40.0–v0.75.0, `src/fw-reflow-view.c`; **removed in v0.76.0**): structurally-typed items (paragraph, heading, image, blockquote, list, code) rendered into native widgets that wrap text natively, instead of pre-rendered to pixmaps. Pattern equivalent to Foliate's reader.js row-rendering chain. Superseded by the WebKitGTK renderer (see below) once every reflow format moved to it; the block-model widget was deleted in Phase 17.5.
-- **MOBI / KF7 / KF8 / AZW3 parser** (v0.52.0 KF7, v0.55.0 KF8/AZW3; `src/fw-mobi-parser.c` + `src/fw-reflow-document-mobi.c`): PalmDB envelope walk, PalmDOC LZ77 decompressor, EXTH metadata extraction, KF7 HTML stream / KF8 part-table dispatch. C port of `.foliate-js/mobi.js`.
-- **EPUB OPF spine walker** (v0.42.0; `src/fw-reflow-document-epub.c`): container.xml → OPF → manifest + spine + metadata; per-chapter XHTML through GMarkupParser. C port of `.foliate-js/epub.js`'s structural walk.
-- **FB2 walker** (v0.41.0; `src/fw-reflow-document-fb2.c`): FictionBook XML through GMarkupParser; section nesting + inline styles + `<binary>` base64 → GdkTexture. C port of `.foliate-js/fb2.js`.
-- **Pagination math** (v0.48.0–v0.75.0, `src/fw-reflow-view.c::recompute_pagination`; **removed in v0.76.0**): viewport-driven block-level pagination. Pattern conceptually from `.foliate-js/paginator.js`. Removed with the block-model renderer in Phase 17.5; the WebKitGTK path delegates pagination to the web engine (CSS).
-- **WebKitGTK renderer for EPUB** (v0.68.0, Phase 17; `src/fw-webview.c`): Foliate renders EPUB by handing its content to a web engine rather than reconstructing layout itself, because EPUB is HTML and CSS underneath. Framework follows the same approach for EPUB, keeping the foliate-js-derived spine / manifest / NCX parsers and feeding their stitched-HTML output to a `WebKitWebView`. The other reflow formats move to this path incrementally.
+- **Native-GTK block-model reflow** (v0.40.0–v0.75.0; **removed in v0.76.0**): structurally-typed items (paragraph, heading, image, blockquote, list, code) rendered into native widgets that wrap text natively, instead of pre-rendered to pixmaps. Pattern equivalent to Foliate's reader.js row-rendering chain. Superseded by the WebKitGTK renderer (see below) once every reflow format moved to it; the block-model widget was deleted in Phase 17.5.
+- **MOBI / KF7 / KF8 / AZW3 parser** (v0.52.0 KF7, v0.55.0 KF8/AZW3; `src/fw-mobi-parser.c` + `src/fw-reflow-document-mobi.c`): PalmDB envelope walk, PalmDOC LZ77 decompressor, EXTH metadata extraction, KF7 HTML stream / KF8 part-table dispatch. C port of Foliate's mobi.js parser.
+- **EPUB OPF spine walker** (v0.42.0; `src/fw-reflow-document-epub.c`): container.xml → OPF → manifest + spine + metadata; per-chapter XHTML through libxml2's HTML parser. C port of Foliate's epub.js structural walk.
+- **FB2 walker** (v0.41.0; `src/fw-reflow-document-fb2.c`): FictionBook XML through libxml2; section nesting + inline styles + `<binary>` base64 images. C port of Foliate's fb2.js structural walk.
+- **Block-level pagination math** (v0.48.0–v0.75.0; **removed in v0.76.0**): viewport-driven block-level pagination. Pattern conceptually from Foliate's paginator.js. Removed with the block-model renderer in Phase 17.5; the WebKitGTK path delegates pagination to the web engine (CSS).
+- **WebKitGTK renderer for EPUB** (v0.68.0, Phase 17; `src/fw-webview.c`): Foliate renders EPUB by handing its content to a web engine rather than reconstructing layout itself, because EPUB is HTML and CSS underneath. Framework follows the same approach for EPUB, keeping the foliate-js-derived spine / manifest / NCX parsers and feeding their stitched-HTML output to a `WebKitWebView`. Every reflow format (EPUB, MOBI/AZW3, FB2, TXT, Markdown) renders through this path.
 - **Reading-position persistence** (v0.50.0; `src/fw-state.c`): first-block index of active page survives across sessions. Pattern from Foliate's reader.js.
 
 ### [Calibre](https://calibre-ebook.com/): *web-engine-for-ebooks design (Phase 17)*
@@ -294,7 +308,7 @@ Native GNOME manga / webtoon reader. Reference for the comic-mode UX work.
 
 - **Webtoon mode (zero-gap continuous strip)** (v0.27; `src/fw-view.c::recompute_layout`): F5 toggle drops `PAGE_GAP` to zero so vertically-laid-out long-strip comics stitch into one continuous canvas. Conceptual pattern from Komikku's reader pager.
 - **Facing pages with cover-standalone** (v0.27; `src/fw-view.c::view_page_is_paired`): F10 toggle pairs pages 1+2, 3+4, etc., with page 0 as the standalone cover. Mirrors how a physical book opens.
-- **Phase 13.1 reader-pager pattern reference**: secondary reference for the Foliate-style reflow rewrite (v0.40+), alongside foliate-js itself. See `.komikku/komikku/reader/pager/`.
+- **Reader-pager pattern reference**: secondary reference for the reflow rewrite, alongside Foliate itself.
 
 ### Bundled libraries (vendored source)
 

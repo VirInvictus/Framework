@@ -89,8 +89,7 @@ modules:
           pattern: mupdf-([\d.]+)-source.tar.gz
 
   # ── Framework ──────────────────────────────────────────────────────
-  # Sources from the v1.0.0 release tag (the tag this manifest itself
-  # ships in). Bump the tag on each release.
+  # Sources from the newest release tag. Bump the tag on each release.
   - name: framework
     buildsystem: meson
     config-opts:
@@ -109,7 +108,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/VirInvictus/Framework.git
-        tag: v1.0.9
+        tag: v1.0.10
         x-checker-data:
           type: git
           tag-pattern: '^v[\d.]+$'
