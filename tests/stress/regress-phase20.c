@@ -375,6 +375,206 @@ test_cache_redraw_lifetime (const char *dir)
   g_assert_null (alive);
 }
 
+/* ── Byte-cap slot trim (#19 pin) ──────────────────────────────────── *
+ *
+ * The byte-cap pass must trim in-priority pages' old-zoom slots once
+ * the outside-priority victim pass is exhausted: a zoom storm over a
+ * visible page used to retain every demoted surface forever (1.3+ GB,
+ * failing stress-zoom-storm). The fixture renders one real-sized page
+ * (600x600) under a 2 MB cap so a single demote + re-render overflows
+ * it deterministically; the 2x2 RED_PNG fixture pages are far too small
+ * to ever cross the cap. */
+
+static guint32
+png_crc32 (const guint8 *data, gsize len)
+{
+  guint32 crc = 0xFFFFFFFF;
+  for (gsize i = 0; i < len; i++) {
+    crc ^= data[i];
+    for (int k = 0; k < 8; k++)
+      crc = (crc >> 1) ^ (0xEDB88320u & (guint32) (-(gint32) (crc & 1)));
+  }
+  return crc ^ 0xFFFFFFFF;
+}
+
+static guint32
+png_adler32 (const guint8 *data, gsize len)
+{
+  guint32 a = 1, b = 0;
+  for (gsize i = 0; i < len; i++) {
+    a = (a + data[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return (b << 16) | a;
+}
+
+static void
+png_chunk (GByteArray *out, const char *type, const guint8 *data, gsize len)
+{
+  guint8 be[4];
+  be[0] = (guint8) (len >> 24);
+  be[1] = (guint8) (len >> 16);
+  be[2] = (guint8) (len >> 8);
+  be[3] = (guint8) len;
+  g_byte_array_append (out, be, 4);
+  g_byte_array_append (out, (const guint8 *) type, 4);
+  g_byte_array_append (out, data, len);
+  GByteArray *tmp = g_byte_array_new ();
+  g_byte_array_append (tmp, (const guint8 *) type, 4);
+  g_byte_array_append (tmp, data, len);
+  guint32 crc = png_crc32 (tmp->data, tmp->len);
+  g_byte_array_unref (tmp);
+  be[0] = (guint8) (crc >> 24);
+  be[1] = (guint8) (crc >> 16);
+  be[2] = (guint8) (crc >> 8);
+  be[3] = (guint8) crc;
+  g_byte_array_append (out, be, 4);
+}
+
+/* A W×H solid-color 8-bit RGB PNG whose IDAT carries stored
+ * (uncompressed) deflate blocks: valid zlib with no zlib dependency in
+ * the test itself (the decoder still inflates, but stored blocks are
+ * trivially valid input). */
+static guint8 *
+build_solid_png (int w, int h, gsize *out_len)
+{
+  gsize stride = 1 + (gsize) w * 3;   /* filter byte + RGB */
+  gsize raw_len = (gsize) h * stride;
+  guint8 *raw = g_malloc0 (raw_len);  /* filter bytes stay 0 = none */
+
+  GByteArray *idat = g_byte_array_new ();
+  g_byte_array_append (idat, (const guint8 *) "\x78\x01", 2);
+  gsize off = 0;
+  do {
+    gsize n = raw_len - off > 65535 ? 65535 : raw_len - off;
+    guint8 hdr[5] = {
+      (guint8) ((off + n) == raw_len ? 1 : 0),  /* BFINAL, BTYPE=00 */
+      (guint8) (n & 0xff), (guint8) ((n >> 8) & 0xff),
+      (guint8) (~n & 0xff), (guint8) ((~n >> 8) & 0xff),
+    };
+    g_byte_array_append (idat, hdr, 5);
+    g_byte_array_append (idat, raw + off, n);
+    off += n;
+  } while (off < raw_len);
+  guint32 ad = png_adler32 (raw, raw_len);
+  guint8 ad_be[4] = {
+    (guint8) (ad >> 24), (guint8) (ad >> 16), (guint8) (ad >> 8), (guint8) ad,
+  };
+  g_byte_array_append (idat, ad_be, 4);
+  g_free (raw);
+
+  GByteArray *png = g_byte_array_new ();
+  g_byte_array_append (png, (const guint8 *) "\x89PNG\r\n\x1a\n", 8);
+  guint8 ihdr[13] = {
+    (guint8) (w >> 24), (guint8) (w >> 16), (guint8) (w >> 8), (guint8) w,
+    (guint8) (h >> 24), (guint8) (h >> 16), (guint8) (h >> 8), (guint8) h,
+    8,   /* bit depth */
+    2,   /* color type: truecolor RGB */
+    0, 0, 0,
+  };
+  png_chunk (png, "IHDR", ihdr, sizeof ihdr);
+  png_chunk (png, "IDAT", idat->data, idat->len);
+  png_chunk (png, "IEND", (const guint8 *) "", 0);
+  g_byte_array_unref (idat);
+  *out_len = png->len;
+  return g_byte_array_free (png, FALSE);
+}
+
+/* One 600x600 page: a single-page document keeps every store on page 0,
+ * so no second page's parallel render can race the byte measurements.
+ * One rendered surface at zoom 1 is ~1.4 MB, so a 2 MB cap overflows
+ * after a single demote plus re-render. */
+static void
+write_big_comic_zip (const char *dir, const char *filename)
+{
+  gsize len = 0;
+  guint8 *png = build_solid_png (600, 600, &len);
+  char *path = g_build_filename (dir, filename, NULL);
+  struct archive *a = archive_write_new ();
+  g_assert_nonnull (a);
+  archive_write_set_format_zip (a);
+  g_assert_cmpint (archive_write_open_filename (a, path), ==, ARCHIVE_OK);
+  write_entry (a, "page001.png", png, (gint64) len);
+  g_assert_cmpint (archive_write_close (a), ==, ARCHIVE_OK);
+  g_assert_cmpint (archive_write_free (a), ==, ARCHIVE_OK);
+  g_free (png);
+  g_free (path);
+}
+
+static void
+test_cache_bytes_cap_trims_prev_slots (const char *dir)
+{
+  if (!have_display) {
+    g_test_skip ("GTK display unavailable");
+    return;
+  }
+
+  /* Read at fw_cache_new: 2 MB, under one zoom-1 surface (~1.4 MB) plus
+   * one demoted slot. */
+  g_setenv ("FW_CACHE_BYTES_CAP_MB", "2", TRUE);
+
+  write_big_comic_zip (dir, "cap.cbz");
+  char *cbz = g_build_filename (dir, "cap.cbz", NULL);
+  g_autoptr (GError) error = NULL;
+  g_autoptr (FwDocument) doc = fw_document_new_for_path (cbz, &error);
+  g_assert_no_error (error);
+  g_free (cbz);
+  g_autoptr (GtkWidget) widget =
+    g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  FwCache *cache = fw_cache_new (doc, widget);
+
+  int vis[1] = { 0 };
+  double pw = 0, ph = 0;
+  fw_document_get_page_size (doc, 0, &pw, &ph);
+  g_assert_cmpfloat (pw, >, 0);
+  g_assert_cmpfloat (ph, >, 0);
+  /* ARGB32 surface bytes at zoom 1 and zoom 2 (scale factor 1 here);
+   * thresholds derive from these instead of assuming MuPDF's DPI. */
+  gsize surf1 = (gsize) (4.0 * pw * ph);
+  gsize surf2 = (gsize) (4.0 * pw * ph * 4.0);
+
+  fw_cache_start (cache, 1.0, 0);
+  fw_cache_set_priority (cache, vis, 1);
+
+  /* Wait for the zoom-1 render of page 0 to land. */
+  gint64 deadline = g_get_monotonic_time () + 30 * G_TIME_SPAN_SECOND;
+  while (fw_cache_get_cached_bytes (cache) < surf1 * 3 / 4) {
+    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+    g_usleep (20000);
+  }
+
+  /* Demote: fw_cache_start keeps the zoom-1 surface as a slot, and the
+   * zoom-2 re-render lands a ~4x bigger current surface on top. Poll
+   * until that store happens — with a single-page document, every store
+   * is page 0's, so this readback has no race against a sibling render. */
+  fw_cache_start (cache, 2.0, 0);
+  fw_cache_set_priority (cache, vis, 1);
+  gsize one_slot = fw_cache_get_cached_bytes (cache);
+  deadline = g_get_monotonic_time () + 30 * G_TIME_SPAN_SECOND;
+  gsize now;
+  while ((now = fw_cache_get_cached_bytes (cache))
+         < one_slot + surf2 * 3 / 4) {
+    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+    g_usleep (20000);
+  }
+
+  /* The eviction pass: page 0 is the only entry and it is in-priority,
+   * so the outside-priority victim pass is empty and the cap can only
+   * be approached by trimming the page's old-zoom slots. */
+  gsize before = fw_cache_get_cached_bytes (cache);
+  fw_cache_set_priority (cache, vis, 1);
+  gsize after = fw_cache_get_cached_bytes (cache);
+
+  g_assert_cmpuint (after, <, before);
+  g_assert_cmpuint (before - after, >=, surf1 / 2);
+  /* The visible page's live current surface must have survived. */
+  g_assert_nonnull (fw_cache_get_texture (cache, 0));
+
+  fw_cache_stop (cache);
+  g_object_unref (cache);
+  g_unsetenv ("FW_CACHE_BYTES_CAP_MB");
+}
+
 static void
 test_sidebar_models_released (void)
 {
@@ -425,7 +625,8 @@ static void
 teardown (void)
 {
   const char *files[] = { "regress.cbz", "noinfo.cbz", "regress.cbr",
-                          "noinfo.cbr", "cancel.cbr", "search.cbz", "redraw.cbz", "probe.cbr" };
+                          "noinfo.cbr", "cancel.cbr", "search.cbz", "redraw.cbz", "probe.cbr",
+                          "cap.cbz" };
   for (size_t i = 0; i < G_N_ELEMENTS (files); i++) {
     char *path = g_build_filename (fixture.dir, files[i], NULL);
     g_remove (path);
@@ -452,6 +653,9 @@ test_cbr_probe_wrap (void) { test_cbr_cancel_probe (fixture.dir); }
 static void
 test_cache_redraw_wrap (void) { test_cache_redraw_lifetime (fixture.dir); }
 
+static void
+test_cache_bytes_cap_wrap (void) { test_cache_bytes_cap_trims_prev_slots (fixture.dir); }
+
 int
 main (int argc, char **argv)
 {
@@ -465,6 +669,8 @@ main (int argc, char **argv)
   g_test_add_func ("/phase20/search-clear-during-scan", test_search_clear_wrap);
   g_test_add_func ("/phase20/cbr-cancel-probe", test_cbr_probe_wrap);
   g_test_add_func ("/phase20/cache-redraw-lifetime", test_cache_redraw_wrap);
+  g_test_add_func ("/phase20/cache-bytes-cap-trims-prev-slots",
+                   test_cache_bytes_cap_wrap);
   g_test_add_func ("/phase20/sidebar-models-released", test_sidebar_models_released);
   int status = g_test_run ();
   teardown ();

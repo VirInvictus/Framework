@@ -102,6 +102,11 @@
        release changes something a reader would notice. Never list a version
        that has not shipped. -->
   <releases>
+    <release version="1.0.7" date="2026-12-18">
+      <description>
+        <p>Keeps the render cache's memory cap honest during zoom storms over visible pages.</p>
+      </description>
+    </release>
     <release version="1.0.6" date="2026-12-18">
       <description>
         <p>Fixes active-content injection paths in the ebook renderers and tightens how Framework launches links, reads archives, and saves attachments.</p>
