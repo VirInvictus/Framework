@@ -8,6 +8,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.0.6 (2026-12-18):** Reflow injection closes and WebView/file trust boundaries harden (#13, #20). See [patchnotes.md](patchnotes.md).
 - **v1.0.5 (2026-12-12):** DjVu search and geometry, MOBI/AZW3 record checks, and PDF rendering and outline cleanup (#11, #12, #15). See [patchnotes.md](patchnotes.md).
 
 ## Phase 0 (The "Framework" lololol)

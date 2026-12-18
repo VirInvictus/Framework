@@ -94,14 +94,23 @@ is_stylesheet_link (xmlNodePtr node)
 /* Elements that can execute or embed active content.  No legitimate
  * ebook needs any of these; the WebView runs with JavaScript enabled
  * (our position-tracking scripts need it), so they must not survive
- * into the stitched document. */
+ * into the stitched document.  <meta>/<base>/<form> carry loads and
+ * submits of their own (refresh, href rewriting, action=), body-level
+ * <style> can break out into <head> markup, and the SVG SMIL family
+ * animates attribute values (href among them) past the attribute
+ * scrubber. */
 static gboolean
 is_active_element (xmlNodePtr node)
 {
-  return xmlStrcasecmp (node->name, BAD_CAST "script") == 0 ||
-         xmlStrcasecmp (node->name, BAD_CAST "iframe") == 0 ||
-         xmlStrcasecmp (node->name, BAD_CAST "object") == 0 ||
-         xmlStrcasecmp (node->name, BAD_CAST "embed")  == 0;
+  static const char *const names[] = {
+    "script", "iframe", "object", "embed",
+    "meta", "base", "form", "style",
+    "animate", "set", "animatetransform", "animatemotion", "handler",
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (names); i++)
+    if (xmlStrcasecmp (node->name, BAD_CAST names[i]) == 0)
+      return TRUE;
+  return FALSE;
 }
 
 /* TRUE when a URL-valued attribute resolves to a script scheme.  HTML's
@@ -135,11 +144,38 @@ fw_reflow_url_is_script (const char *value)
   return FALSE;
 }
 
+gboolean
+fw_reflow_uri_is_external (const char *uri)
+{
+  static const char *const allowed[] = { "http://", "https://", "mailto:" };
+  if (!uri)
+    return FALSE;
+  for (gsize i = 0; i < G_N_ELEMENTS (allowed); i++)
+    if (g_ascii_strncasecmp (uri, allowed[i], strlen (allowed[i])) == 0)
+      return TRUE;
+  return FALSE;
+}
+
+gboolean
+fw_reflow_css_block_is_safe (const char *text)
+{
+  if (!text)
+    return FALSE;
+  gsize n = strlen (text);
+  if (n == 0)
+    return FALSE;
+  for (gsize i = 0; i + 7 <= n; i++)
+    if (g_ascii_strncasecmp (text + i, "</style", 7) == 0)
+      return FALSE;
+  return TRUE;
+}
+
 static gboolean
 is_url_attr (const xmlChar *name)
 {
   static const char *const url_attrs[] = {
-    "href", "src", "action", "formaction", "poster", "data", "background",
+    "href", "xlink:href", "src", "action", "formaction", "poster", "data",
+    "background",
   };
   for (gsize i = 0; i < G_N_ELEMENTS (url_attrs); i++)
     if (g_ascii_strcasecmp ((const char *) name, url_attrs[i]) == 0)

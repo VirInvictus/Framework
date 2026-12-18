@@ -18,10 +18,12 @@
  */
 
 #include "fw-webview.h"
+#include "fw-reflow-html.h"
 
 #include <webkit/webkit.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
+#include <math.h>
 
 #define FW_IMG_SCHEME "framework-img"
 
@@ -42,6 +44,16 @@ struct _FwWebView {
 
   guint              hit_count;
   gboolean           load_done;       /* TRUE once load-changed FINISHED */
+  gboolean           filter_ready;    /* remote-block filter attached (or
+                                       * failed to compile — either way,
+                                       * loads may proceed) */
+  char              *pending_html;    /* held while filter_ready is FALSE:
+                                       * html + table refs queued until the
+                                       * async content filter has been
+                                       * attached, so no subresource can
+                                       * fire ahead of the blocker */
+  GHashTable        *pending_images;
+  GHashTable        *pending_resources;
   char              *pending_position;/* restored if load_done == FALSE */
   char              *pending_anchor;  /* ditto for scroll_to_anchor */
   char              *pending_style;   /* reading-style JS, run on load */
@@ -127,15 +139,22 @@ resource_mime (const char *path, GBytes *bytes)
 }
 
 /* Lookup runs on the WebKit IPC thread.  Returns a borrowed GBytes
- * reference; the caller must g_bytes_ref before unlocking. */
+ * reference; the caller must g_bytes_ref before unlocking.  The id half
+ * of the URI is percent-decoded: image ids are untrusted document data
+ * and the emitters escape them before interpolation, so a colon-bearing
+ * or quote-bearing cover id arrives here percent-encoded and must
+ * decode back to the table key (same rule as the /res/ branch). */
 static GBytes *
 registry_lookup_image (const char *doc_id, const char *image_id, char **out_mime)
 {
+  g_autofree char *id = g_uri_unescape_string (image_id, NULL);
+  if (!id || !*id)
+    return NULL;
   GBytes *bytes = NULL;
   g_mutex_lock (&registry_lock);
   FwWebView *view = registry ? g_hash_table_lookup (registry, doc_id) : NULL;
   if (view && view->images) {
-    GBytes *src = g_hash_table_lookup (view->images, image_id);
+    GBytes *src = g_hash_table_lookup (view->images, id);
     if (src)
       bytes = g_bytes_ref (src);
   }
@@ -439,24 +458,44 @@ on_decide_policy (WebKitWebView            *web,
     WEBKIT_NAVIGATION_POLICY_DECISION (decision);
   WebKitNavigationAction *action =
     webkit_navigation_policy_decision_get_navigation_action (nav);
-  if (webkit_navigation_action_get_navigation_type (action) !=
-      WEBKIT_NAVIGATION_TYPE_LINK_CLICKED)
-    return FALSE;   /* load_html, reload, ... — allow */
-
+  WebKitNavigationType nav_type =
+    webkit_navigation_action_get_navigation_type (action);
   const char *uri =
     webkit_uri_request_get_uri (webkit_navigation_action_get_request (action));
-  if (is_same_document (uri, webkit_web_view_get_uri (web)))
-    return FALSE;   /* fragment jump inside the book — allow */
 
-  if (uri && (g_str_has_prefix (uri, "http://")  ||
-              g_str_has_prefix (uri, "https://") ||
-              g_str_has_prefix (uri, "mailto:"))) {
-    GtkUriLauncher *launcher = gtk_uri_launcher_new (uri);
-    GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (self));
-    gtk_uri_launcher_launch (launcher, GTK_IS_WINDOW (root) ?
-                             GTK_WINDOW (root) : NULL, NULL, NULL, NULL);
-    g_object_unref (launcher);
+  /* Only our own framework-img: origin is navigable from inside the
+   * book.  Everything else needs to be an explicit, user-clicked
+   * external link — anything that navigates on its own (meta refresh,
+   * form submission, script-initiated location changes) dies here,
+   * because a data: or http(s): URL must never become the WebView's
+   * document. */
+  if (!g_str_has_prefix (uri, FW_IMG_SCHEME ":")) {
+    if (nav_type == WEBKIT_NAVIGATION_TYPE_LINK_CLICKED &&
+        fw_reflow_uri_is_external (uri)) {
+      GtkUriLauncher *launcher = gtk_uri_launcher_new (uri);
+      GtkRoot *root = gtk_widget_get_root (GTK_WIDGET (self));
+      gtk_uri_launcher_launch (launcher, GTK_IS_WINDOW (root) ?
+                               GTK_WINDOW (root) : NULL, NULL, NULL, NULL);
+      g_object_unref (launcher);
+    }
+    webkit_policy_decision_ignore (decision);
+    return TRUE;
   }
+
+  /* Inside the book origin: user clicks only jump fragments; everything
+   * else (reload, back/forward, script navigation) is allowed only when
+   * it stays within the same document.  External hrefs already left via
+   * the branch above — a book-origin URI is never an external link. */
+  if (nav_type == WEBKIT_NAVIGATION_TYPE_LINK_CLICKED) {
+    if (is_same_document (uri, webkit_web_view_get_uri (web)))
+      return FALSE;   /* fragment jump inside the book — allow */
+    webkit_policy_decision_ignore (decision);
+    return TRUE;
+  }
+
+  const char *current = webkit_web_view_get_uri (web);
+  if (current && is_same_document (uri, current))
+    return FALSE;   /* same-document non-link navigation (hash set) */
   webkit_policy_decision_ignore (decision);
   return TRUE;
 }
@@ -477,7 +516,9 @@ static const char REMOTE_BLOCK_RULES[] =
 static void
 on_filter_saved (GObject *src, GAsyncResult *res, gpointer user_data)
 {
-  WebKitUserContentManager *ucm = user_data;
+  FwWebView *self = FW_WEBVIEW (user_data);
+  WebKitUserContentManager *ucm =
+    webkit_web_view_get_user_content_manager (self->web);
   g_autoptr (GError) err = NULL;
   WebKitUserContentFilter *filter =
     webkit_user_content_filter_store_save_finish (
@@ -486,14 +527,45 @@ on_filter_saved (GObject *src, GAsyncResult *res, gpointer user_data)
     webkit_user_content_manager_add_filter (ucm, filter);
     webkit_user_content_filter_unref (filter);
   } else {
+    /* Compile failure must not wedge loading forever: proceed without
+     * the network blocker (same failure mode as pre-v1.0.6). */
     g_warning ("fw-webview: remote-block filter failed to compile: %s",
                err ? err->message : "(unknown)");
   }
-  g_object_unref (ucm);
+
+  /* Loads queued while the filter was compiling can start now — on the
+   * success path the blocker is live, on the failure path we have
+   * decided to continue without it. */
+  self->filter_ready = TRUE;
+  if (self->pending_html) {
+    char *html = g_steal_pointer (&self->pending_html);
+    GHashTable *images = g_steal_pointer (&self->pending_images);
+    GHashTable *resources = g_steal_pointer (&self->pending_resources);
+    /* The queued per-load JS (style/anchor/position) belongs to this
+     * load, not to a previous document — carry it across load_html's
+     * stale-state clear. */
+    char *anchor   = g_steal_pointer (&self->pending_anchor);
+    char *position = g_steal_pointer (&self->pending_position);
+    char *style    = g_steal_pointer (&self->pending_style);
+    char *pub      = g_steal_pointer (&self->pending_pub);
+    char *dark     = g_steal_pointer (&self->pending_dark);
+
+    fw_webview_load_html (self, html, images, resources);
+
+    self->pending_anchor   = anchor;
+    self->pending_position = position;
+    self->pending_style    = style;
+    self->pending_pub      = pub;
+    self->pending_dark     = dark;
+    g_free (html);
+    if (images)    g_hash_table_unref (images);
+    if (resources) g_hash_table_unref (resources);
+  }
+  g_object_unref (self);
 }
 
 static void
-install_remote_block_filter (WebKitUserContentManager *ucm)
+install_remote_block_filter (FwWebView *self)
 {
   g_autofree char *dir =
     g_build_filename (g_get_user_cache_dir (), "framework",
@@ -505,7 +577,7 @@ install_remote_block_filter (WebKitUserContentManager *ucm)
     g_bytes_new_static (REMOTE_BLOCK_RULES, sizeof (REMOTE_BLOCK_RULES) - 1);
   webkit_user_content_filter_store_save (
     store, "fw-block-remote", rules, NULL,
-    on_filter_saved, g_object_ref (ucm));
+    on_filter_saved, g_object_ref (self));
   g_object_unref (store);
 }
 
@@ -533,6 +605,9 @@ fw_webview_dispose (GObject *object)
   g_clear_pointer (&self->pending_pub, g_free);
   g_clear_pointer (&self->pending_dark, g_free);
   g_clear_pointer (&self->last_position, g_free);
+  g_clear_pointer (&self->pending_html, g_free);
+  g_clear_pointer (&self->pending_images, g_hash_table_unref);
+  g_clear_pointer (&self->pending_resources, g_hash_table_unref);
   if (self->web) {
     gtk_widget_unparent (GTK_WIDGET (self->web));
     self->web    = NULL;
@@ -605,7 +680,7 @@ fw_webview_init (FwWebView *self)
   webkit_user_content_manager_add_script (ucm, pos_script);
   webkit_user_script_unref (pos_script);
 
-  install_remote_block_filter (ucm);
+  install_remote_block_filter (self);
 
   /* JS is required for our scroll_to_anchor / restore_position helpers.
    * Local-storage and HTML5 database are off — viewer, not a browser. */
@@ -652,6 +727,23 @@ fw_webview_load_html (FwWebView *self, const char *html, GHashTable *images,
 {
   g_return_if_fail (FW_IS_WEBVIEW (self));
   g_return_if_fail (html != NULL);
+
+  /* The remote-block filter compiles asynchronously; until its callback
+   * lands, queue the load instead of starting it, so no http(s)://
+   * subresource of the new document can race ahead of the blocker. */
+  if (!self->filter_ready) {
+    g_free (self->pending_html);
+    self->pending_html = g_strdup (html);
+    if (self->pending_images != images) {
+      if (self->pending_images) g_hash_table_unref (self->pending_images);
+      self->pending_images = images ? g_hash_table_ref (images) : NULL;
+    }
+    if (self->pending_resources != resources) {
+      if (self->pending_resources) g_hash_table_unref (self->pending_resources);
+      self->pending_resources = resources ? g_hash_table_ref (resources) : NULL;
+    }
+    return;
+  }
 
   /* Swap the image + resource tables.  The scheme handler may already
    * be resolving a URI from the previous load; the lock in the
@@ -742,9 +834,72 @@ fw_webview_restore_position (FwWebView *self, const char *json)
     self->pending_position = g_strdup (json);
     return;
   }
-  /* Parse JSON in JS — avoids dragging json-glib into this file just to
-   * marshal back and forth.  Sanitise the input to a JS object literal
-   * by quoting it; JSON is a valid JS expression. */
+
+  /* The stored string is interpolated into JavaScript, so it is parsed
+   * and re-serialized rather than trusted: json-glib validates the
+   * payload, only a charset-checked anchor id and a finite scroll_y
+   * survive, and JsonGenerator emits the object the page actually sees.
+   * A malformed or hostile state entry rejects here instead of becoming
+   * script. */
+  g_autoptr (JsonParser) parser = json_parser_new ();
+  if (!json_parser_load_from_data (parser, json, -1, NULL))
+    return;
+  JsonNode *root = json_parser_get_root (parser);
+  if (!root || !JSON_NODE_HOLDS_OBJECT (root))
+    return;
+  JsonObject *obj = json_node_get_object (root);
+
+  g_autoptr (JsonBuilder) b = json_builder_new ();
+  json_builder_begin_object (b);
+  gboolean any = FALSE;
+
+  JsonNode *anchor_node = json_object_get_member (obj, "anchor");
+  if (anchor_node && JSON_NODE_HOLDS_VALUE (anchor_node) &&
+      json_node_get_value_type (anchor_node) == G_TYPE_STRING) {
+    const char *anchor = json_node_get_string (anchor_node);
+    /* Same charset scroll_to_anchor enforces for EPUB id tokens. */
+    g_autoptr (GString) safe = g_string_new (NULL);
+    for (const char *p = anchor; p && *p; p++) {
+      if (g_ascii_isalnum (*p) || *p == '_' || *p == '-' ||
+          *p == '.' || *p == ':')
+        g_string_append_c (safe, *p);
+    }
+    if (safe->len > 0) {
+      json_builder_set_member_name (b, "anchor");
+      json_builder_add_string_value (b, safe->str);
+      any = TRUE;
+    }
+  }
+
+  JsonNode *y_node = json_object_get_member (obj, "scroll_y");
+  if (y_node && JSON_NODE_HOLDS_VALUE (y_node)) {
+    GType vt = json_node_get_value_type (y_node);
+    gdouble y = 0;
+    gboolean got = FALSE;
+    if (vt == G_TYPE_DOUBLE) {
+      y = json_node_get_double (y_node);
+      got = isfinite (y);
+    } else if (vt == G_TYPE_INT64) {
+      y = (gdouble) json_node_get_int (y_node);
+      got = TRUE;
+    }
+    if (got) {
+      json_builder_set_member_name (b, "scroll_y");
+      json_builder_add_double_value (b, y);
+      any = TRUE;
+    }
+  }
+
+  json_builder_end_object (b);
+  if (!any)
+    return;
+
+  g_autoptr (JsonGenerator) gen = json_generator_new ();
+  JsonNode *gen_root = json_builder_get_root (b);
+  json_generator_set_root (gen, gen_root);
+  json_node_free (gen_root);
+  g_autofree char *safe_json = json_generator_to_data (gen, NULL);
+
   g_autofree char *script = g_strdup_printf (
     "(function () {"
     "  var p = %s;"
@@ -753,7 +908,7 @@ fw_webview_restore_position (FwWebView *self, const char *json)
     "    if (e) { e.scrollIntoView({block:'start'}); return; }"
     "  }"
     "  if (typeof p.scroll_y === 'number') window.scrollTo(0, p.scroll_y);"
-    "})()", json);
+    "})()", safe_json);
   webkit_web_view_evaluate_javascript (
     self->web, script, -1, NULL, NULL, NULL, NULL, NULL);
 }

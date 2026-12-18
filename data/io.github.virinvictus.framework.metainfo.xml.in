@@ -102,6 +102,11 @@
        release changes something a reader would notice. Never list a version
        that has not shipped. -->
   <releases>
+    <release version="1.0.6" date="2026-12-18">
+      <description>
+        <p>Fixes active-content injection paths in the ebook renderers and tightens how Framework launches links, reads archives, and saves attachments.</p>
+      </description>
+    </release>
     <release version="1.0.5" date="2026-12-12">
       <description>
         <p>Fixes DjVu search and improves how Framework handles incomplete ebook data and problematic PDF outlines.</p>

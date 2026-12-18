@@ -9,6 +9,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+/* For open(2)'s O_NOFOLLOW / O_EXCL in the attachment save path. Must
+ * precede every include (same pattern as fw-sandbox.c). */
+#define _GNU_SOURCE
+
 #include "fw-document-pdf.h"
 #include "fw-comicinfo.h"
 #include "fw-debug.h"
@@ -17,8 +21,11 @@
 #include <glib/gstdio.h>
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_RENDER_INSTANCES 8
 
@@ -1174,6 +1181,91 @@ pdf_get_attachments (FwDocument *doc)
   return out;
 }
 
+/* "dir/name.ext" → "dir/name (N).ext" for N = 2, 3, … (allocated;
+ * files with no extension suffix the whole basename). */
+static char *
+attachment_collision_path (const char *path, int n)
+{
+  char *dir = g_path_get_dirname (path);
+  char *base = g_path_get_basename (path);
+  const char *dot = strrchr (base, '.');
+  char *next;
+  if (dot && dot != base) {
+    gsize stem = (gsize) (dot - base);
+    char *suffixed = g_strdup_printf ("%.*s (%d)%s", (int) stem, base, n,
+                                      dot);
+    next = g_build_filename (dir, suffixed, NULL);
+    g_free (suffixed);
+  } else {
+    char *suffixed = g_strdup_printf ("%s (%d)", base, n);
+    next = g_build_filename (dir, suffixed, NULL);
+    g_free (suffixed);
+  }
+  g_free (dir);
+  g_free (base);
+  return next;
+}
+
+/* Write attachment bytes without clobbering anything already on disk:
+ * O_EXCL refuses existing files and O_NOFOLLOW refuses a symlink at the
+ * target, and a colliding name gets a " (2)"-style suffix instead of a
+ * silent overwrite (two attachments with the same sanitized basename
+ * land side by side rather than one erasing the other). */
+static gboolean
+save_attachment_bytes_safe (const char   *desired_path,
+                            const guint8 *data, gsize len,
+                            GError      **error)
+{
+  char *path = g_strdup (desired_path);
+  gboolean ok = FALSE;
+
+  for (int attempt = 0; attempt < 1000; attempt++) {
+    int fd = open (path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (fd >= 0) {
+      gsize off = 0;
+      ok = TRUE;
+      while (off < len) {
+        ssize_t w = write (fd, data + off, len - off);
+        if (w < 0) {
+          if (errno == EINTR)
+            continue;
+          ok = FALSE;
+          break;
+        }
+        off += (gsize) w;
+      }
+      if (ok && close (fd) != 0) {
+        ok = FALSE;
+        g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+                     "Cannot close '%s': %s", path, g_strerror (errno));
+      }
+      if (!ok) {
+        if (!error || !*error)
+          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+                       "Cannot write '%s': %s", path, g_strerror (errno));
+        g_unlink (path);   /* don't leave a truncated file behind */
+      }
+      break;
+    }
+    if (errno == EEXIST) {
+      char *next = attachment_collision_path (path, attempt + 2);
+      g_free (path);
+      path = next;
+      continue;
+    }
+    g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+                 "Cannot write '%s': %s", path, g_strerror (errno));
+    break;
+  }
+
+  if (!ok && (!error || !*error) && errno == EEXIST)
+    g_set_error (error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                 "Could not find a free name near '%s'", desired_path);
+
+  g_free (path);
+  return ok;
+}
+
 static gboolean
 pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
                      const char *output_path, GError **error)
@@ -1199,7 +1291,9 @@ pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
 
   pdf_obj *volatile obj = NULL;
   fz_buffer *volatile buf = NULL;
-  volatile gboolean ok = FALSE;
+  unsigned char *volatile data = NULL;
+  volatile size_t data_len = 0;
+  volatile gboolean loaded = FALSE;
   const char *volatile errmsg = NULL;
 
   fz_try (self->ctx) {
@@ -1209,8 +1303,12 @@ pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
     buf = pdf_load_embedded_file_contents (self->ctx, obj);
     if (!buf)
       fz_throw (self->ctx, FZ_ERROR_GENERIC, "no embedded contents");
-    fz_save_buffer (self->ctx, buf, output_path);
-    ok = TRUE;
+    /* Capture under the document lock like every other ctx access;
+     * fz_buffer_storage and fz_drop_buffer below stay paired with it. */
+    unsigned char *d = NULL;
+    data_len = fz_buffer_storage (self->ctx, buf, &d);
+    data = d;
+    loaded = TRUE;
   }
   fz_always (self->ctx) {
     if (buf) fz_drop_buffer (self->ctx, buf);
@@ -1222,12 +1320,16 @@ pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
 
   g_mutex_unlock (&self->lock);
 
-  if (!ok) {
+  if (!loaded) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
                  "MuPDF: %s", errmsg ? errmsg : "unknown failure");
     return FALSE;
   }
-  return TRUE;
+
+  /* The safe write happens outside the document lock: it touches the
+   * user's filesystem, not the PDF. */
+  return save_attachment_bytes_safe (output_path, data,
+                                     (gsize) data_len, error);
 }
 
 /* ── Metadata extraction ─────────────────────────────────────────── */

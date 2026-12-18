@@ -259,25 +259,28 @@ cbr_extract_entry (FwDocumentCbr *self, int page)
     }
 
     gint64 sz = archive_entry_size (entry);
-    /* Sanity cap per page: 256 MB. Larger than any real comic page. */
-    if (sz <= 0 || sz > 256 * 1024 * 1024)
+    /* Sanity cap per page: 256 MB. Larger than any real comic page. An
+     * unknown size (streaming-written archive) is fine — the streamed
+     * read below re-checks the real byte count. */
+    if (sz > 256 * 1024 * 1024)
       break;
 
-    bytes = g_malloc ((size_t) sz);
-    /* archive_read_data may return less than requested; loop. */
-    size_t total = 0;
-    while (total < (size_t) sz) {
-      la_ssize_t got = archive_read_data (a, bytes + total,
-                                           (size_t) sz - total);
-      if (got <= 0) {
-        g_free (bytes);
-        bytes = NULL;
+    /* Stream in chunks instead of one header-sized g_malloc: the
+     * allocation tracks the bytes actually delivered. */
+    GByteArray *buf = g_byte_array_new ();
+    gchar chunk[65536];
+    la_ssize_t got;
+    while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
+      if ((gint64) buf->len + got > 256 * 1024 * 1024)
         break;
-      }
-      total += (size_t) got;
+      g_byte_array_append (buf, (const guint8 *) chunk, (guint) got);
     }
-    if (bytes)
-      bytes_size = (size_t) sz;
+    if (got < 0 || buf->len == 0) {
+      g_byte_array_unref (buf);
+      break;
+    }
+    bytes_size = buf->len;
+    bytes = g_byte_array_free (buf, FALSE);
     break;
   }
 
@@ -494,26 +497,29 @@ cbr_probe_dims_thread (GTask        *task,
       }
       int page = GPOINTER_TO_INT (slot) - 1;
       gint64 sz = archive_entry_size (entry);
-      if (sz <= 0 || sz > 256 * 1024 * 1024) {
+      if (sz > 256 * 1024 * 1024) {
         archive_read_data_skip (a);
         continue;
       }
-      guint8 *bytes = g_malloc ((size_t) sz);
-      size_t total = 0;
+      /* Streamed read, bounded to the same 256 MB cap. */
+      GByteArray *buf = g_byte_array_new ();
+      gchar chunk[65536];
+      la_ssize_t got;
       gboolean ok = TRUE;
-      while (total < (size_t) sz) {
-        la_ssize_t got = archive_read_data (a, bytes + total,
-                                            (size_t) sz - total);
-        if (got <= 0) { ok = FALSE; break; }
-        total += (size_t) got;
+      while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
+        if ((gint64) buf->len + got > 256 * 1024 * 1024) { ok = FALSE; break; }
+        g_byte_array_append (buf, (const guint8 *) chunk, (guint) got);
       }
-      if (ok) {
+      if (got < 0)
+        ok = FALSE;
+      if (ok && buf->len > 0) {
         g_mutex_lock (&self->ctx_lock);
-        fz_buffer *volatile buf = NULL;
+        fz_buffer *volatile fbuf = NULL;
         fz_image  *volatile img = NULL;
         fz_try (self->ctx) {
-          buf = fz_new_buffer_from_copied_data (self->ctx, bytes, (size_t) sz);
-          img = fz_new_image_from_buffer (self->ctx, buf);
+          fbuf = fz_new_buffer_from_copied_data (self->ctx, buf->data,
+                                                 buf->len);
+          img = fz_new_image_from_buffer (self->ctx, fbuf);
           if (img->w > 0 && img->h > 0) {
             d->widths[page]  = (double) img->w;
             d->heights[page] = (double) img->h;
@@ -521,14 +527,14 @@ cbr_probe_dims_thread (GTask        *task,
         }
         fz_always (self->ctx) {
           if (img) fz_drop_image  (self->ctx, img);
-          if (buf) fz_drop_buffer (self->ctx, buf);
+          if (fbuf) fz_drop_buffer  (self->ctx, fbuf);
         }
         fz_catch (self->ctx) {
           /* keep the seeded default for this page */
         }
         g_mutex_unlock (&self->ctx_lock);
       }
-      g_free (bytes);
+      g_byte_array_unref (buf);
     }
     archive_read_free (a);
   }
@@ -629,21 +635,25 @@ cbr_open (FwDocument *doc, const char *path, GError **error)
     const char *name = archive_entry_pathname (entry);
     if (fw_comicinfo_name_matches (name)) {
       /* The one non-page entry we care about: pull it now, during the
-       * walk we are already paying for. Its data read is a few KB. */
-      gint64 ci_sz = archive_entry_size (entry);
-      if (ci_sz > 0 && ci_sz <= 1024 * 1024) {
-        guint8 *ci = g_malloc ((size_t) ci_sz);
-        size_t total = 0;
-        while (total < (size_t) ci_sz) {
-          la_ssize_t got = archive_read_data (a, ci + total,
-                                              (size_t) ci_sz - total);
-          if (got <= 0)
-            break;
-          total += (size_t) got;
+       * walk we are already paying for. Its data read is a few KB.
+       * First entry wins (matching fw-comicinfo.c) — a second
+       * ComicInfo.xml used to overwrite and leak the first table. */
+      if (!self->comic_info) {
+        gint64 ci_sz = archive_entry_size (entry);
+        if (ci_sz <= 1024 * 1024) {
+          GByteArray *ci = g_byte_array_new ();
+          gchar chunk[65536];
+          la_ssize_t got;
+          while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
+            if ((gint64) ci->len + got > 1024 * 1024)
+              break;
+            g_byte_array_append (ci, (const guint8 *) chunk, (guint) got);
+          }
+          if (ci->len > 0)
+            self->comic_info = fw_comicinfo_parse ((const char *) ci->data,
+                                                   ci->len);
+          g_byte_array_unref (ci);
         }
-        if (total == (size_t) ci_sz)
-          self->comic_info = fw_comicinfo_parse ((const char *) ci, total);
-        g_free (ci);
       }
       archive_read_data_skip (a);
       continue;
@@ -709,8 +719,12 @@ cbr_open (FwDocument *doc, const char *path, GError **error)
     fz_try (self->ctx) {
       buf = fz_new_buffer_from_copied_data (self->ctx, first_bytes, first_sz);
       img = fz_new_image_from_buffer (self->ctx, buf);
-      default_w = (double) img->w;
-      default_h = (double) img->h;
+      /* A degenerate 0x0 probe must not seed every page with a zero
+       * size (fit-width divides by it); keep the sane default instead. */
+      if (img->w > 0 && img->h > 0) {
+        default_w = (double) img->w;
+        default_h = (double) img->h;
+      }
     }
     fz_always (self->ctx) {
       if (img) fz_drop_image  (self->ctx, img);

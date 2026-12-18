@@ -654,9 +654,10 @@ mobi_collect_head_css (xmlNodePtr node, const char *doc_id,
       /* "</style" inside the text would break out of the emitted block;
        * such content can only be hostile or broken — skip it (same rule
        * as the EPUB collector; body-level script-stripping never sees
-       * the head). */
+       * the head).  Case-insensitive: HTML closes elements in any letter
+       * case. */
       if (txt && *txt &&
-          !g_strstr_len ((const char *) txt, -1, "</style")) {
+          fw_reflow_css_block_is_safe ((const char *) txt)) {
         g_string_append (head_out, "<style class=\"fw-pub\">");
         g_string_append (head_out, (const char *) txt);
         g_string_append (head_out, "</style>");
@@ -722,7 +723,12 @@ mobi_produce_html (FwReflowDocument *doc, const char *doc_id,
   }
 
   GString *out = g_string_new ("<!DOCTYPE html>\n<html");
-  if (lang && *lang) g_string_append_printf (out, " lang=\"%s\"", lang);
+  if (lang && *lang) {
+    /* Untrusted document data interpolated into an attribute: escape it
+     * (matches the EPUB/FB2 backends). */
+    g_autofree char *esc = g_markup_escape_text (lang, -1);
+    g_string_append_printf (out, " lang=\"%s\"", esc);
+  }
   g_string_append (out, "><head><meta charset=\"utf-8\">");
   if (title && *title) {
     g_autofree char *esc = g_markup_escape_text (title, -1);

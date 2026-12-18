@@ -30,15 +30,31 @@ xmlNodePtr  fw_reflow_html_find_body (xmlNodePtr root);
  * fw_reflow_html_process. */
 gboolean    fw_reflow_url_is_script (const char *value);
 
+/* TRUE when a URI is allowed to leave the viewer (http:, https:, mailto:
+ * — case-insensitive, like HTML scheme parsing). The single allowlist
+ * behind both viewers' external-link launchers; every other scheme
+ * (file:, smb:, custom desktop schemes) stays inert. */
+gboolean    fw_reflow_uri_is_external (const char *uri);
+
+/* TRUE when `text` (non-NULL, non-empty) carries no literal "</style"
+ * in any letter case. HTML closes elements case-insensitively, so a
+ * close sequence inside an emitted <style> block would break out into
+ * raw <head> markup; such content can only be hostile or broken, and
+ * the publisher-CSS collectors skip the whole block when this returns
+ * FALSE. */
+gboolean    fw_reflow_css_block_is_safe (const char *text);
+
 /* Resolve an <img> element to an image id (newly-allocated, caller frees
  * via g_free), or NULL to leave the element's src untouched. */
 typedef char *(*FwReflowImgResolver) (xmlNodePtr img, gpointer user_data);
 
 /* Walk `body`: drop active-content elements (<script>, <iframe>,
- * <object>, <embed>) and stylesheet <link>s, remove inline event-handler
- * (on*) attributes and javascript:-scheme URL attributes, and rewrite
- * each <img>'s src to `framework-img://<doc_id>/<id>` where `id` comes
- * from `resolver`. Recurses into the whole subtree. */
+ * <object>, <embed>, <meta>, <base>, <form>, body-level <style>, and
+ * SVG SMIL animation: <animate>/<set>/<animateTransform>/<animateMotion>/
+ * <handler>) and stylesheet <link>s, remove inline event-handler (on*)
+ * attributes and javascript:-scheme URL attributes, and rewrite each
+ * <img>'s src to `framework-img://<doc_id>/<id>` where `id` comes from
+ * `resolver`. Recurses into the whole subtree. */
 void        fw_reflow_html_process (xmlNodePtr           body,
                                     const char          *doc_id,
                                     FwReflowImgResolver  resolver,

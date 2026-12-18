@@ -63,6 +63,14 @@ G_DEFINE_FINAL_TYPE_WITH_CODE (FwReflowDocumentEpub,
 
 /* ── ZIP read into in-memory map ──────────────────────────────────── */
 
+/* Extraction bounds.  Per-entry: 256 MB, the CBR backend's bound.
+ * Total: 1 GB across the whole book — a crafted EPUB whose entries add
+ * up to more than that is either hostile or too large to hold in RAM
+ * anyway, and the open fails with a clear error instead of buffering
+ * toward OOM. */
+#define FW_EPUB_ENTRY_CAP ((la_int64_t) 256 * 1024 * 1024)
+#define FW_EPUB_TOTAL_CAP ((la_int64_t) 1024 * 1024 * 1024)
+
 static gboolean
 read_zip_entries (FwReflowDocumentEpub *self,
                   const char           *path,
@@ -78,6 +86,7 @@ read_zip_entries (FwReflowDocumentEpub *self,
     return FALSE;
   }
 
+  gint64 total = 0;
   struct archive_entry *entry;
   while (archive_read_next_header (a, &entry) == ARCHIVE_OK) {
     if (archive_entry_filetype (entry) != AE_IFREG) {
@@ -90,29 +99,68 @@ read_zip_entries (FwReflowDocumentEpub *self,
       continue;
     }
     la_int64_t size = archive_entry_size (entry);
-    if (size <= 0) {
-      archive_read_data_skip (a);
-      continue;
-    }
-    /* Per-entry cap (256 MB, the CBR backend's bound): claimed sizes
-     * come straight from the file and a crafted huge claim used to go
-     * straight to g_malloc. */
-    if (size > (la_int64_t) 256 * 1024 * 1024) {
+    /* Claimed sizes come straight from the file, so an oversized claim
+     * is skipped before any read (the streamed loop below re-checks the
+     * real bytes — the two agree for honest files). */
+    if (size > FW_EPUB_ENTRY_CAP) {
       g_warning ("epub: entry '%s' claims %lld bytes; skipping", name,
                  (long long) size);
       archive_read_data_skip (a);
       continue;
     }
 
-    g_autofree gchar *buf = g_malloc (size);
-    la_ssize_t got = archive_read_data (a, buf, size);
-    if (got != size) {
-      g_warning ("epub: short read on '%s' (%lld of %lld)", name,
-                 (long long) got, (long long) size);
+    /* Stream in chunks instead of trusting the header for one upfront
+     * g_malloc: allocation tracks the bytes actually delivered, and
+     * streaming-written ZIPs (size unknown until the data descriptor)
+     * are read instead of skipped.  An entry whose real bytes pass the
+     * per-entry cap is skipped (same rule as an oversized claim); only
+     * the whole-book total cap fails the open. */
+    GByteArray *buf = g_byte_array_new ();
+    gchar chunk[65536];
+    la_ssize_t got;
+    gboolean entry_over = FALSE, total_over = FALSE;
+    while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
+      if ((gint64) buf->len + got > FW_EPUB_ENTRY_CAP) {
+        entry_over = TRUE;
+        break;
+      }
+      if (total + (gint64) buf->len + got > FW_EPUB_TOTAL_CAP) {
+        total_over = TRUE;
+        break;
+      }
+      g_byte_array_append (buf, (const guint8 *) chunk, (guint) got);
+    }
+    if (got < 0) {
+      g_warning ("epub: read error on '%s': %s", name,
+                 archive_error_string (a));
+      g_byte_array_unref (buf);
+      continue;
+    }
+    if (entry_over) {
+      g_warning ("epub: entry '%s' exceeds the %lld MB per-entry cap; "
+                 "skipping", name,
+                 (long long) (FW_EPUB_ENTRY_CAP / (1024 * 1024)));
+      g_byte_array_unref (buf);
+      continue;
+    }
+    if (total_over) {
+      g_byte_array_unref (buf);
+      archive_read_free (a);
+      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                   "epub: extracted size exceeds the %lld MB total cap",
+                   (long long) (FW_EPUB_TOTAL_CAP / (1024 * 1024)));
+      return FALSE;
+    }
+    if (buf->len == 0) {
+      g_byte_array_unref (buf);
       continue;
     }
 
-    GBytes *bytes = g_bytes_new_take (g_steal_pointer (&buf), size);
+    total += buf->len;
+    /* free_to_bytes pairs the take: evaluating buf->len after the free
+     * in the same call would be an unspecified-order read of freed
+     * memory. */
+    GBytes *bytes = g_byte_array_free_to_bytes (buf);
     g_hash_table_insert (self->zip, g_strdup (name), bytes);
   }
 
@@ -1339,9 +1387,10 @@ epub_collect_css (xmlNodePtr node, EpubCssCtx *cc)
     } else if (xmlStrcasecmp (n->name, BAD_CAST "style") == 0) {
       xmlChar *text = xmlNodeGetContent (n);
       /* "</style" inside the text would break out of the emitted block;
-       * such content can only be hostile or broken — skip it. */
+       * such content can only be hostile or broken — skip it.  The check
+       * is case-insensitive: HTML closes elements in any letter case. */
       if (text && *text &&
-          !g_strstr_len ((const char *) text, -1, "</style") &&
+          fw_reflow_css_block_is_safe ((const char *) text) &&
           !g_hash_table_contains (cc->seen, (const char *) text)) {
         g_hash_table_add (cc->seen, g_strdup ((const char *) text));
         g_string_append (cc->style_blocks, (const char *) text);
@@ -1409,11 +1458,16 @@ epub_produce_html (FwReflowDocument  *doc,
   if (self->cover_image_id &&
       self->image_bytes &&
       g_hash_table_contains (self->image_bytes, self->cover_image_id)) {
+    /* The id is an OPF attribute value, so it is untrusted document
+     * data: URI-escape it (a raw `"` here could break out of the src
+     * attribute) before interpolation. */
+    g_autofree char *esc =
+      g_uri_escape_string (self->cover_image_id, NULL, FALSE);
     g_string_append_printf (sections,
       "<section class=\"cover\" id=\"cover\">"
         "<img src=\"framework-img://%s/%s\" alt=\"Cover\">"
       "</section>",
-      doc_id, self->cover_image_id);
+      doc_id, esc);
   }
 
   /* For each spine entry, parse with libxml2's HTML parser, walk to
@@ -1489,7 +1543,13 @@ epub_produce_html (FwReflowDocument  *doc,
                         : NULL;
 
   g_string_append (out, "<!DOCTYPE html>\n<html");
-  if (lang && *lang) g_string_append_printf (out, " lang=\"%s\"", lang);
+  if (lang && *lang) {
+    /* Untrusted document data interpolated into an attribute: escape it
+     * (the FB2 backend does the same), or `en"><script>…` in
+     * dc:language breaks out of the <html> tag. */
+    g_autofree char *esc = g_markup_escape_text (lang, -1);
+    g_string_append_printf (out, " lang=\"%s\"", esc);
+  }
   g_string_append (out, "><head><meta charset=\"utf-8\">");
   if (title && *title) {
     g_autofree char *esc = g_markup_escape_text (title, -1);
