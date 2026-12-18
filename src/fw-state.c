@@ -89,6 +89,20 @@ fw_state_init (void)
   fw_state_prune ();
 }
 
+/* json_object_get_object_member logs a critical and returns NULL on a
+ * non-object member (a corrupt entry holding null / string / array /
+ * number), and that NULL then cascades through the entry reads as
+ * further criticals — aborting outright under G_DEBUG=fatal-criticals.
+ * Read the node first and treat a non-object entry as absent. */
+static JsonObject *
+entry_or_null (JsonObject *obj, const char *key)
+{
+  JsonNode *node = json_object_get_member (obj, key);
+  return (node && JSON_NODE_HOLDS_OBJECT (node))
+           ? json_node_get_object (node)
+           : NULL;
+}
+
 FwDocumentState *
 fw_state_load (const char *path)
 {
@@ -100,7 +114,9 @@ fw_state_load (const char *path)
   if (!json_object_has_member (obj, path))
     return NULL;
 
-  JsonObject *entry = json_object_get_object_member (obj, path);
+  JsonObject *entry = entry_or_null (obj, path);
+  if (!entry)
+    return NULL;
 
   FwDocumentState *state = g_new0 (FwDocumentState, 1);
   state->page            = (int) json_object_get_int_member_with_default (entry, "page", 0);
@@ -161,11 +177,15 @@ fw_state_prune (void)
 
   for (GList *l = members; l; l = l->next) {
     const char *key = l->data;
-    JsonObject *entry = json_object_get_object_member (obj, key);
-    const char *ts = json_object_get_string_member_with_default (entry,
-      "last_opened", NULL);
+    JsonObject *entry = entry_or_null (obj, key);
+    const char *ts = entry
+      ? json_object_get_string_member_with_default (entry,
+          "last_opened", NULL)
+      : NULL;
 
     if (!ts) {
+      /* A non-object entry is corrupt: prune it like a timestamp-less
+       * one instead of cascading criticals. */
       to_remove = g_list_prepend (to_remove, (gpointer) key);
       continue;
     }
@@ -203,9 +223,11 @@ fw_state_prune (void)
 
     for (GList *l = current; l; l = l->next) {
       const char *key = l->data;
-      JsonObject *e = json_object_get_object_member (obj, key);
-      const char *ts = json_object_get_string_member_with_default (e,
-        "last_opened", NULL);
+      JsonObject *e = entry_or_null (obj, key);
+      const char *ts = e
+        ? json_object_get_string_member_with_default (e,
+            "last_opened", NULL)
+        : NULL;
       LruEntry slot = { .key = key, .ts_us = 0 };
       if (ts) {
         g_autoptr (GDateTime) dt = g_date_time_new_from_iso8601 (ts, NULL);

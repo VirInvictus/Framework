@@ -343,6 +343,107 @@ view_pair_first (FwView *self, int i)
   return (i < j) ? i : j;
 }
 
+/* The single source of a page's widget-space X, shared by the snapshot
+ * loop, the loupe, widget→doc mapping, the zoom anchor, and search-hit
+ * reveal. Each of those used to re-derive single-page centering on its
+ * own, and every one except the snapshot loop ignored facing-pages
+ * pairing — misplacing the loupe, the zoom pan anchor, and horizontal
+ * search reveal on spreads. */
+static double
+page_widget_x (FwView *self, int i, double widget_width, double scroll_x)
+{
+  double pw = self->page_widths[i];
+  if (view_page_is_paired (self, i)) {
+    int first  = view_pair_first (self, i);
+    int second = first + 1;
+    double pw_first  = self->page_widths[first];
+    double pw_second = self->page_widths[second];
+    double pair_w    = pw_first + PAGE_GAP + pw_second;
+
+    double pair_x;
+    if (pair_w <= widget_width)
+      pair_x = (widget_width - pair_w) / 2.0;
+    else
+      pair_x = (self->max_width - pair_w) / 2.0 - scroll_x;
+
+    /* Manga reading order: lower-numbered page on the right, higher
+     * on the left. Otherwise: lower on the left. */
+    if (self->manga_mode)
+      return (i == first) ? pair_x + pw_second + PAGE_GAP : pair_x;
+    return (i == first) ? pair_x : pair_x + pw_first + PAGE_GAP;
+  }
+  if (pw <= widget_width)
+    return (widget_width - pw) / 2.0;
+  return (self->max_width - pw) / 2.0 - scroll_x;
+}
+
+/* The widget-space origin shift that margin-crop applies to a page's
+ * texture: the content area aligns with the cropped rect, so overlays
+ * anchored at the cropped rect must shift by (-off_x, -off_y), and the
+ * widget→doc mapping must add the shift back. Full texture sizes come
+ * back too (the cropped rect is smaller than the drawn texture); pass
+ * NULL for anything not needed. Zero when cropping is inactive or the
+ * crop factors degenerate. */
+static void
+page_crop_origin (FwView *self, double pw, double ph,
+                  double *out_off_x, double *out_off_y,
+                  double *out_full_w, double *out_full_h)
+{
+  if (out_off_x) *out_off_x = 0;
+  if (out_off_y) *out_off_y = 0;
+  if (out_full_w) *out_full_w = pw;
+  if (out_full_h) *out_full_h = ph;
+  if (!self->crop_margins || !self->crop_fractions_valid)
+    return;
+  double w_factor = 1.0 - self->crop_l_frac - self->crop_r_frac;
+  double h_factor = 1.0 - self->crop_t_frac - self->crop_b_frac;
+  if (w_factor <= 0.1 || h_factor <= 0.1)
+    return;
+  if (out_off_x)  *out_off_x  = (pw / w_factor) * self->crop_l_frac;
+  if (out_off_y)  *out_off_y  = (ph / h_factor) * self->crop_t_frac;
+  if (out_full_w) *out_full_w = pw / w_factor;
+  if (out_full_h) *out_full_h = ph / h_factor;
+}
+
+/* Hue-preserving lightness inversion (Phase 11 Tier 2), shared by the
+ * page pass and the loupe.
+ *
+ * The original implementation was a bitwise NOT (R'=1-R etc.), which
+ * inverts every channel independently — that turns red diagrams into
+ * cyan and code-syntax red strings into cyan strings, destroying the
+ * document's chromatic information.
+ *
+ * The replacement computes BT.601 luma Y = 0.299R+0.587G+0.114B and
+ * remaps it as new_Y = 1-Y, then adjusts each channel by the same
+ * delta so the chromatic component (R-Y, G-Y, B-Y) is preserved. Red
+ * stays red, just on a dark background; blue plots stay blue; black
+ * text becomes white.
+ *
+ * As a 4×4 affine transform with offset (1,1,1,0):
+ *   R' = R + (1 - 2Y) = 0.402R − 1.174G − 0.228B + 1
+ *   G' = G + (1 - 2Y) = −0.598R − 0.174G − 0.228B + 1
+ *   B' = B + (1 - 2Y) = −0.598R − 1.174G + 0.772B + 1
+ *
+ * graphene_matrix_init_from_float takes column-major order, so each
+ * line below is one input-channel's contribution to all output
+ * channels. GSK clamps out-of-gamut output to [0,1]. Match with a
+ * gtk_snapshot_pop(). */
+static void
+push_luma_invert_colors (GtkSnapshot *snapshot)
+{
+  graphene_matrix_t color_matrix;
+  graphene_matrix_init_from_float (&color_matrix,
+    (const float[16]) {
+       0.402f, -0.598f, -0.598f, 0,  /* R input → R',G',B',A' */
+      -1.174f, -0.174f, -1.174f, 0,  /* G input */
+      -0.228f, -0.228f,  0.772f, 0,  /* B input */
+       0,       0,       0,       1, /* A input */
+    });
+  graphene_vec4_t color_offset;
+  graphene_vec4_init (&color_offset, 1.0f, 1.0f, 1.0f, 0.0f);
+  gtk_snapshot_push_color_matrix (snapshot, &color_matrix, &color_offset);
+}
+
 static int
 cmp_double (const void *a, const void *b)
 {
@@ -354,8 +455,18 @@ cmp_double (const void *a, const void *b)
 static void
 recompute_layout (FwView *self)
 {
-  if (!self->document || self->page_count == 0)
+  if (!self->document || self->page_count == 0) {
+    /* Nothing to lay out: zero the geometry so a stale document's page
+     * sizes, offsets, pair table, and canvas extents can't leak into
+     * the empty state or the next document. */
+    g_clear_pointer (&self->page_widths, g_free);
+    g_clear_pointer (&self->page_heights, g_free);
+    g_clear_pointer (&self->page_y_offsets, g_free);
+    g_clear_pointer (&self->pair_partner, g_free);
+    self->total_height = 0;
+    self->max_width    = 0;
     return;
+  }
 
   g_free (self->page_widths);
   g_free (self->page_heights);
@@ -587,46 +698,10 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
     if (py > vis_bottom)
       break;
 
-    /* Position the page horizontally. Per-page sizing rather than
-     * document-wide so a comic with one wide centerfold doesn't push
-     * every normal page off-center. If THIS page fits in the viewport,
-     * center it there; if it's wider than the viewport, fall back to
-     * canvas-relative positioning (centered in `max_width`) so the
-     * horizontal scrollbar still spans the doc's widest content.
-     *
-     * Facing-pages mode overrides the single-page centering: the row
-     * is the pair (left | right) with a fixed gutter, centered as a
-     * unit. Manga mode flips left/right within the pair. */
-    double x;
-    if (view_page_is_paired (self, i)) {
-      int first  = view_pair_first (self, i);
-      int second = first + 1;
-      double pw_first  = self->page_widths[first];
-      double pw_second = self->page_widths[second];
-      double pair_w    = pw_first + PAGE_GAP + pw_second;
-
-      double pair_x;
-      if (pair_w <= widget_width)
-        pair_x = (widget_width - pair_w) / 2.0;
-      else
-        pair_x = (self->max_width - pair_w) / 2.0 - scroll_x;
-
-      /* Manga reading order: lower-numbered page on the right, higher
-       * on the left. Otherwise: lower on the left. */
-      double x_first, x_second;
-      if (self->manga_mode) {
-        x_first  = pair_x + pw_second + PAGE_GAP;
-        x_second = pair_x;
-      } else {
-        x_first  = pair_x;
-        x_second = pair_x + pw_first + PAGE_GAP;
-      }
-      x = (i == first) ? x_first : x_second;
-    } else if (pw <= widget_width) {
-      x = (widget_width - pw) / 2.0;
-    } else {
-      x = (self->max_width - pw) / 2.0 - scroll_x;
-    }
+    /* Position the page horizontally (pair-aware; see page_widget_x).
+     * Per-page sizing rather than document-wide so a comic with one
+     * wide centerfold doesn't push every normal page off-center. */
+    double x = page_widget_x (self, i, widget_width, scroll_x);
     double y = py - scroll_y;
 
     graphene_rect_t rect = GRAPHENE_RECT_INIT ((float) x, (float) y,
@@ -634,24 +709,22 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
 
     /* When margin-cropping is active, the texture (rendered at full
      * page size) needs to be drawn larger than `rect` and offset so
-     * its content area aligns with `rect`. The full texture rect is
-     * computed from pw/ph divided by the crop factors; the offset is
-     * the margin fraction × full size. A clip rect prevents the
-     * margins from leaking past the cropped page rect. */
-    gboolean cropping = self->crop_margins && self->crop_fractions_valid;
+     * its content area aligns with `rect`. A clip rect prevents the
+     * margins from leaking past the cropped page rect, and the same
+     * shift applies to every overlay anchored on this page (search
+     * hits, selection) below. */
+    double off_x = 0, off_y = 0, full_pw = pw, full_ph = ph;
+    page_crop_origin (self, pw, ph, &off_x, &off_y, &full_pw, &full_ph);
+    /* Gate on the size change, not the offset: a bbox flush to the
+     * page's top-left corner yields off 0/0 with real right/bottom
+     * margins, and the texture must still be drawn enlarged + clipped
+     * or the content squeezes into the cropped rect. */
+    gboolean cropping = (full_pw != pw || full_ph != ph);
     graphene_rect_t tex_rect = rect;
     if (cropping) {
-      double w_factor = 1.0 - self->crop_l_frac - self->crop_r_frac;
-      double h_factor = 1.0 - self->crop_t_frac - self->crop_b_frac;
-      if (w_factor > 0.1 && h_factor > 0.1) {
-        double full_pw = pw / w_factor;
-        double full_ph = ph / h_factor;
-        double off_x   = full_pw * self->crop_l_frac;
-        double off_y   = full_ph * self->crop_t_frac;
-        tex_rect = GRAPHENE_RECT_INIT (
-          (float) (x - off_x), (float) (y - off_y),
-          (float) full_pw,    (float) full_ph);
-      }
+      tex_rect = GRAPHENE_RECT_INIT (
+        (float) (x - off_x), (float) (y - off_y),
+        (float) full_pw,     (float) full_ph);
     }
 
     /* Textures are cached in CacheEntry and reused across frames —
@@ -671,40 +744,8 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
     }
 
     if (texture) {
-      if (self->invert_colors) {
-        /* Hue-preserving lightness inversion (Phase 11 Tier 2).
-         *
-         * The previous implementation was a bitwise NOT (R'=1-R etc.),
-         * which inverts every channel independently — that turns red
-         * diagrams into cyan and code-syntax red strings into cyan
-         * strings, destroying the document's chromatic information.
-         *
-         * The replacement computes BT.601 luma Y = 0.299R+0.587G+0.114B
-         * and remaps it as new_Y = 1-Y, then adjusts each channel by
-         * the same delta so the chromatic component (R-Y, G-Y, B-Y)
-         * is preserved. Red stays red, just on a dark background;
-         * blue plots stay blue; black text becomes white.
-         *
-         * As a 4×4 affine transform with offset (1,1,1,0):
-         *   R' = R + (1 - 2Y) = 0.402R − 1.174G − 0.228B + 1
-         *   G' = G + (1 - 2Y) = −0.598R − 0.174G − 0.228B + 1
-         *   B' = B + (1 - 2Y) = −0.598R − 1.174G + 0.772B + 1
-         *
-         * graphene_matrix_init_from_float takes column-major order, so
-         * each line below is one input-channel's contribution to all
-         * output channels. GSK clamps out-of-gamut output to [0,1]. */
-        graphene_matrix_t color_matrix;
-        graphene_matrix_init_from_float (&color_matrix,
-          (const float[16]) {
-             0.402f, -0.598f, -0.598f, 0,  /* R input → R',G',B',A' */
-            -1.174f, -0.174f, -1.174f, 0,  /* G input */
-            -0.228f, -0.228f,  0.772f, 0,  /* B input */
-             0,       0,       0,       1, /* A input */
-          });
-        graphene_vec4_t color_offset;
-        graphene_vec4_init (&color_offset, 1.0f, 1.0f, 1.0f, 0.0f);
-        gtk_snapshot_push_color_matrix (snapshot, &color_matrix, &color_offset);
-      }
+      if (self->invert_colors)
+        push_luma_invert_colors (snapshot);
 
       if (cropping)
         gtk_snapshot_push_clip (snapshot, &rect);
@@ -726,7 +767,13 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
      * hit array and filter by page inline, rather than allocating a
      * per-page GArray every frame (the old fw_search_hits_for_page path).
      * peek_hits returns NULL only when n_hits == 0, so the loop never
-     * dereferences a NULL `hits`. */
+     * dereferences a NULL `hits`. Overlay coordinates carry the crop
+     * shift (the content area moved by -off_x/-off_y on screen) and are
+     * clipped to the cropped page rect so nothing paints over the
+     * hidden margins. */
+    if (cropping)
+      gtk_snapshot_push_clip (snapshot, &rect);
+
     if (self->search) {
       int n_hits = 0;
       const FwSearchHit *hits = fw_search_peek_hits (self->search, &n_hits);
@@ -735,8 +782,8 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         const FwSearchHit *hit = &hits[h];
         if (hit->page != i)
           continue;
-        float hx = (float) (x + hit->x0 * self->zoom);
-        float hy = (float) (y + hit->y0 * self->zoom);
+        float hx = (float) (x + hit->x0 * self->zoom - off_x);
+        float hy = (float) (y + hit->y0 * self->zoom - off_y);
         float hw = (float) ((hit->x1 - hit->x0) * self->zoom);
         float hh = (float) ((hit->y1 - hit->y0) * self->zoom);
         if (hw <= 0 || hh <= 0)
@@ -761,8 +808,8 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
       if (self->sel_quads && self->sel_quads->len > 0) {
         for (guint q = 0; q < self->sel_quads->len; q++) {
           FwRect r = g_array_index (self->sel_quads, FwRect, q);
-          float qx = (float) (x + r.x0 * self->zoom);
-          float qy = (float) (y + r.y0 * self->zoom);
+          float qx = (float) (x + r.x0 * self->zoom - off_x);
+          float qy = (float) (y + r.y0 * self->zoom - off_y);
           float qw = (float) ((r.x1 - r.x0) * self->zoom);
           float qh = (float) ((r.y1 - r.y0) * self->zoom);
           if (qw > 0 && qh > 0) {
@@ -775,8 +822,8 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         double sy0 = self->sel_y0 < self->sel_y1 ? self->sel_y0 : self->sel_y1;
         double sx1 = self->sel_x0 > self->sel_x1 ? self->sel_x0 : self->sel_x1;
         double sy1 = self->sel_y0 > self->sel_y1 ? self->sel_y0 : self->sel_y1;
-        float sel_wx = (float) (x + sx0 * self->zoom);
-        float sel_wy = (float) (y + sy0 * self->zoom);
+        float sel_wx = (float) (x + sx0 * self->zoom - off_x);
+        float sel_wy = (float) (y + sy0 * self->zoom - off_y);
         float sel_ww = (float) ((sx1 - sx0) * self->zoom);
         float sel_wh = (float) ((sy1 - sy0) * self->zoom);
         if (sel_ww > 0 && sel_wh > 0) {
@@ -786,6 +833,9 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         }
       }
     }
+
+    if (cropping)
+      gtk_snapshot_pop (snapshot); /* pop overlay clip */
   }
 
   /* Magnifying loupe: a circular zoomed view at the cursor. Re-paints
@@ -806,17 +856,23 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         const float radius = 80.0f;
         const float zoom_factor = 2.5f;
 
-        /* Recompute the widget-coords rect for this page (mirrors the
-         * snapshot loop math). */
+        /* Recompute the widget-coords rect for this page via the shared
+         * pair-aware helper (the inline single-page centering used here
+         * misplaced the loupe on facing-pages spreads), and apply the
+         * same crop-origin shift the main page pass uses so the loupe
+         * magnifies what is actually on screen. */
         double pw = self->page_widths[page_under_cursor];
         double ph = self->page_heights[page_under_cursor];
         double py = self->page_y_offsets[page_under_cursor];
-        double page_widget_x;
-        if (pw <= widget_width)
-          page_widget_x = (widget_width - pw) / 2.0;
-        else
-          page_widget_x = (self->max_width - pw) / 2.0 - scroll_x;
-        double page_widget_y = py - scroll_y;
+        double lx = page_widget_x (self, page_under_cursor,
+                                   widget_width, scroll_x);
+        double ly = py - scroll_y;
+        double off_x = 0, off_y = 0, full_pw = pw, full_ph = ph;
+        page_crop_origin (self, pw, ph, &off_x, &off_y,
+                          &full_pw, &full_ph);
+        graphene_rect_t page_rect = GRAPHENE_RECT_INIT (
+          (float) (lx - off_x), (float) (ly - off_y),
+          (float) full_pw,      (float) full_ph);
 
         graphene_rect_t loupe_rect = GRAPHENE_RECT_INIT (
           (float) self->cursor_x - radius,
@@ -837,10 +893,13 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         gtk_snapshot_scale (snapshot, zoom_factor, zoom_factor);
         gtk_snapshot_translate (snapshot, &neg_c);
 
-        graphene_rect_t page_rect = GRAPHENE_RECT_INIT (
-          (float) page_widget_x, (float) page_widget_y,
-          (float) pw, (float) ph);
+        /* Invert inside the loupe too, so the magnified view matches
+         * the inverted page around it. */
+        if (self->invert_colors)
+          push_luma_invert_colors (snapshot);
         gtk_snapshot_append_texture (snapshot, tex, &page_rect);
+        if (self->invert_colors)
+          gtk_snapshot_pop (snapshot);
 
         gtk_snapshot_restore (snapshot);
         gtk_snapshot_pop (snapshot); /* pop rounded clip */
@@ -979,6 +1038,8 @@ fw_view_widget_to_doc (FwView *self, double widget_x, double widget_y,
 {
   if (!self->vadjustment || !self->page_y_offsets || self->page_count == 0)
     return FALSE;
+  if (self->zoom <= 0)
+    return FALSE;
 
   double scroll_x = self->hadjustment
     ? gtk_adjustment_get_value (self->hadjustment) : 0;
@@ -996,32 +1057,10 @@ fw_view_widget_to_doc (FwView *self, double widget_x, double widget_y,
     if (abs_y < py || abs_y > py + ph)
       continue;
 
-    /* Compute page X position (mirrors snapshot centering logic).
-     * In facing-pages mode the row is the pair, so we resolve x via
-     * the same pair-aware path the snapshot uses; otherwise we center
-     * the standalone page. */
-    double page_x;
-    if (view_page_is_paired (self, i)) {
-      int first  = view_pair_first (self, i);
-      int second = first + 1;
-      double pw_first  = self->page_widths[first];
-      double pw_second = self->page_widths[second];
-      double pair_w    = pw_first + PAGE_GAP + pw_second;
-      double pair_x;
-      if (pair_w <= widget_width)
-        pair_x = (widget_width - pair_w) / 2.0;
-      else
-        pair_x = (self->max_width - pair_w) / 2.0 - scroll_x;
-
-      if (self->manga_mode)
-        page_x = (i == first) ? pair_x + pw_second + PAGE_GAP : pair_x;
-      else
-        page_x = (i == first) ? pair_x : pair_x + pw_first + PAGE_GAP;
-    } else if (pw <= widget_width) {
-      page_x = (widget_width - pw) / 2.0;
-    } else {
-      page_x = (self->max_width - pw) / 2.0 - scroll_x;
-    }
+    /* Compute page X position via the shared pair-aware helper — the
+     * duplicate inline pair math here used to drift from the snapshot
+     * loop's, and neither carried the crop shift. */
+    double page_x = page_widget_x (self, i, widget_width, scroll_x);
 
     double rel_x = widget_x - page_x;
     double rel_y = abs_y - py;
@@ -1030,10 +1069,14 @@ fw_view_widget_to_doc (FwView *self, double widget_x, double widget_y,
     if (rel_x < 0 || rel_x > pw || rel_y < 0 || rel_y > ph)
       continue;  /* may be the other half of a pair */
 
-    /* Convert from zoomed pixels to document points */
+    /* Convert from zoomed pixels to document points, adding the crop
+     * origin back: the on-screen content rect sits at -off, so a hit
+     * at rel_x corresponds to rel_x + off_x in full-page doc coords. */
+    double off_x = 0, off_y = 0;
+    page_crop_origin (self, pw, ph, &off_x, &off_y, NULL, NULL);
     if (out_page)  *out_page  = i;
-    if (out_doc_x) *out_doc_x = rel_x / self->zoom;
-    if (out_doc_y) *out_doc_y = rel_y / self->zoom;
+    if (out_doc_x) *out_doc_x = (rel_x + off_x) / self->zoom;
+    if (out_doc_y) *out_doc_y = (rel_y + off_y) / self->zoom;
     return TRUE;
   }
 
@@ -1346,6 +1389,10 @@ fw_view_set_document (FwView *self, FwDocument *document, FwCache *cache)
 
   /* Invalidate per-document caches */
   fw_view_free_link_cache (self);
+  /* Crop fractions are measured from the current document's margins;
+   * carrying them across a switch would apply the old document's
+   * crop to the new one. */
+  self->crop_fractions_valid = FALSE;
   self->sel_page = -1;
   g_clear_pointer (&self->selected_text, g_free);
   if (self->sel_quads) {
@@ -1397,16 +1444,14 @@ fw_view_set_zoom (FwView *self, double zoom)
   }
   if (anchor_page >= 0 && self->hadjustment && widget_w > 0
       && self->page_widths[anchor_page] > 0) {
-    /* Compute the page's pre-zoom widget X position via the same math
-     * the snapshot loop uses, then derive the page-fraction at
+    /* Page's pre-zoom widget X via the shared pair-aware helper (the
+     * inline single-page centering put the anchor on the wrong page
+     * half in facing-pages mode), then derive the page-fraction at
      * viewport center. */
     double scroll_x_old = gtk_adjustment_get_value (self->hadjustment);
     double pw_old = self->page_widths[anchor_page];
-    double page_x_widget;
-    if (pw_old <= widget_w)
-      page_x_widget = (widget_w - pw_old) / 2.0;
-    else
-      page_x_widget = (self->max_width - pw_old) / 2.0 - scroll_x_old;
+    double page_x_widget = page_widget_x (self, anchor_page,
+                                          widget_w, scroll_x_old);
     anchor_frac_x = ((double) widget_w / 2.0 - page_x_widget) / pw_old;
     if (anchor_frac_x < 0) anchor_frac_x = 0;
     if (anchor_frac_x > 1) anchor_frac_x = 1;
@@ -1425,19 +1470,34 @@ fw_view_set_zoom (FwView *self, double zoom)
   }
   if (have_x_anchor && self->hadjustment && anchor_page >= 0) {
     /* Find the scroll_x that makes the same page-fraction land at
-     * viewport center after the new layout. Inverts the snapshot
-     * centering math. */
+     * viewport center after the new layout — the inverse of
+     * page_widget_x, pair-aware: the row is the pair (width pair_w),
+     * and the page sits at pair_x + its slot offset. */
     double pw_new = self->page_widths[anchor_page];
     double upper = gtk_adjustment_get_upper (self->hadjustment);
     double size  = gtk_adjustment_get_page_size (self->hadjustment);
-    if (pw_new <= widget_w) {
-      /* Page now fits in viewport — center; horizontal scroll is
+    double row_w = pw_new;
+    double slot_x = 0;
+    if (view_page_is_paired (self, anchor_page)) {
+      int first  = view_pair_first (self, anchor_page);
+      int second = first + 1;
+      double pw_first  = self->page_widths[first];
+      double pw_second = self->page_widths[second];
+      row_w = pw_first + PAGE_GAP + pw_second;
+      if (self->manga_mode)
+        slot_x = (anchor_page == first) ? pw_second + PAGE_GAP : 0;
+      else
+        slot_x = (anchor_page == first) ? 0 : pw_first + PAGE_GAP;
+    }
+    if (row_w <= widget_w) {
+      /* Row now fits in viewport — center; horizontal scroll is
        * irrelevant (range is zero). */
       gtk_adjustment_set_value (self->hadjustment, 0);
     } else {
       double desired_page_x =
         (double) widget_w / 2.0 - anchor_frac_x * pw_new;
-      double new_x = (self->max_width - pw_new) / 2.0 - desired_page_x;
+      double new_x = (self->max_width - row_w) / 2.0 + slot_x
+                   - desired_page_x;
       if (new_x > upper - size) new_x = upper - size;
       if (new_x < 0) new_x = 0;
       gtk_adjustment_set_value (self->hadjustment, new_x);
@@ -1686,6 +1746,15 @@ fw_view_reveal_active_hit (FwView *self)
     widget_h = 700;
 
   double hit_y = self->page_y_offsets[hit->page] + hit->y0 * self->zoom;
+  /* The overlays paint at the crop-shifted position, so the reveal
+   * anchor must shift the same way. */
+  {
+    double pw = self->page_widths[hit->page];
+    double ph = self->page_heights[hit->page];
+    double off_x = 0, off_y = 0;
+    page_crop_origin (self, pw, ph, &off_x, &off_y, NULL, NULL);
+    hit_y -= off_y;
+  }
   double target = hit_y - widget_h / 3.0;
 
   double upper = gtk_adjustment_get_upper (self->vadjustment);
@@ -1697,20 +1766,21 @@ fw_view_reveal_active_hit (FwView *self)
   gtk_adjustment_set_value (self->vadjustment, target);
 
   /* Horizontal: also reveal if the hit is offscreen horizontally
-   * (zoomed past fit-width). */
+   * (zoomed past fit-width). Widget X via the shared pair-aware
+   * helper; the comparison runs in canvas coords, so the scroll
+   * offset is added back. */
   if (self->hadjustment && self->page_widths) {
     int widget_w = gtk_widget_get_width (GTK_WIDGET (self));
     if (widget_w <= 0) widget_w = 900;
 
+    double scroll_x = gtk_adjustment_get_value (self->hadjustment);
     double pw = self->page_widths[hit->page];
-    double page_x;
-    if (self->max_width <= widget_w)
-      page_x = (widget_w - pw) / 2.0;
-    else
-      page_x = (self->max_width - pw) / 2.0;
-
-    double hit_x = page_x + hit->x0 * self->zoom;
-    double hadj_val = gtk_adjustment_get_value (self->hadjustment);
+    double ph = self->page_heights[hit->page];
+    double off_x = 0, off_y = 0;
+    page_crop_origin (self, pw, ph, &off_x, &off_y, NULL, NULL);
+    double hit_x = page_widget_x (self, hit->page, widget_w, scroll_x)
+                 + hit->x0 * self->zoom - off_x + scroll_x;
+    double hadj_val = scroll_x;
     double hadj_size = gtk_adjustment_get_page_size (self->hadjustment);
     if (hit_x < hadj_val || hit_x > hadj_val + hadj_size) {
       double hadj_upper = gtk_adjustment_get_upper (self->hadjustment);

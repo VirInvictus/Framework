@@ -102,6 +102,11 @@
        release changes something a reader would notice. Never list a version
        that has not shipped. -->
   <releases>
+    <release version="1.0.8" date="2026-12-18">
+      <description>
+        <p>Restores native wheel and kinetic scrolling, keeps search, selection, and the loupe aligned under crop margins and facing pages, and makes document state handling survive failed opens and corrupt state files.</p>
+      </description>
+    </release>
     <release version="1.0.7" date="2026-12-18">
       <description>
         <p>Keeps the render cache's memory cap honest during zoom storms over visible pages.</p>

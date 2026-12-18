@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 project('framework', 'c',
-  version: '1.0.7',
+  version: '1.0.8',
   meson_version: '>= 1.4',
   default_options: [
     'c_std=c17',
