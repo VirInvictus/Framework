@@ -2,7 +2,7 @@
  *
  * Parallel to FwDocument but for formats that flow as a sequence of
  * structurally-typed blocks rather than fixed-layout pages. See
- * docs/foliate-rewrite.md.
+ * the Phase 13.1-17 design history (see roadmap.md; the old design doc is deleted).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */

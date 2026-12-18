@@ -8,6 +8,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.0.10 (2026-12-18):** Docs reconciled with code and superseded files pruned (#23, #24). See [patchnotes.md](patchnotes.md).
 - **v1.0.9 (2026-12-18):** Stress harness fails loudly and reflow formats gain synthetic CI coverage (#7, #8). See [patchnotes.md](patchnotes.md).
 - **v1.0.8 (2026-12-18):** Native scrolling restored, crop/facing geometry aligned, state restore hardened (#16, #17, #18). See [patchnotes.md](patchnotes.md).
 - **v1.0.7 (2026-12-18):** Cache byte-cap enforcement inside the priority window (#19). See [patchnotes.md](patchnotes.md).
@@ -123,7 +124,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 - [x] **Keyboard Shortcuts Dialog**: Custom `AdwDialog` containing `AdwPreferencesPage` groups (File / Navigation / Zoom & Rotation / Search / View / Selection) with `GtkShortcutLabel` rows. Wired to `win.show-help-overlay` (the conventional GTK action), bound to `Ctrl+?` and `F1`. Avoids `GtkShortcutsWindow` (deprecated in GTK 4.18). (v0.12)
 
 ## Phase 11: Reference-Repo Borrows
-*Wins identified by surveying SumatraPDF, Zathura, zathura-pdf-mupdf, Sioyek, Plato, and the canonical mupdf-gl viewer. Each item names **the source code to study** in the reference repo and **the Framework target** where the change lands (see `CLAUDE.md` "Reference repos" for the per-repo file map and license matrix). Ranked by ROI, not chronology; promote items into earlier phases when they ship. Line numbers are accurate at the time of writing; verify with `grep` if drifted.*
+*Wins identified by surveying SumatraPDF, Zathura, zathura-pdf-mupdf, Sioyek, Plato, and the canonical mupdf-gl viewer. Each item names **the source code to study** in the reference repo and **the Framework target** where the change lands (see `AGENTS.md` "Reference repos" for the per-repo file map and license matrix). Ranked by ROI, not chronology; promote items into earlier phases when they ship. Line numbers are accurate at the time of writing; verify with `grep` if drifted.*
 
 ### Tier 1: High-impact / pre-1.0 candidates
 
@@ -199,7 +200,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 ## Phase 13: Layout & Reflow Architectures
 *Structural shifts for specific formats beyond the single-canvas raster paradigm. Focus on rich aesthetics and format-specific native behaviors.*
 
-- [~] **Foliate-Style Reflow Rewrite**: Native-GTK reflow for EPUB / MOBI / AZW3 / FB2 / TXT, bypassing MuPDF's fixed-layout engine for these formats. Design locked in `docs/foliate-rewrite.md`, which covers format scope (LIT/CHM/DOCX/RTF explicitly skipped), `FwReflowDocument` interface, `FwReflowView` GtkListView pattern, format-specific implementation notes for each backend, and a 6-phase shipping plan. Format-parsing canon: `.foliate-js/`'s `mobi.js` / `epub.js` / `fb2.js`. (Earlier patchnotes call this "Fractal-style", a slip renamed to "Foliate-style" in v0.51.0.)
+- [~] **Foliate-Style Reflow Rewrite**: Native-GTK reflow for EPUB / MOBI / AZW3 / FB2 / TXT, bypassing MuPDF's fixed-layout engine for these formats. The design doc (`docs/foliate-rewrite.md`) is deleted (superseded by the Phase 17 pivot; git history keeps it). Format scope: LIT/CHM/DOCX/RTF explicitly skipped. Format-parsing canon: `.foliate-js/`'s `mobi.js` / `epub.js` / `fb2.js`. (Earlier patchnotes call this "Fractal-style", a slip renamed to "Foliate-style" in v0.51.0.)
   - [x] **Phase 1: `FwReflowView` + TXT backend** (v0.40.0). `FwReflowDocument` interface, `FwBlock` GObject, `FwReflowTocItem` GObject, `FwReflowDocumentTxt` backend with UTF-8 / UTF-16 BOM detection + Latin-1 fallback + Pango-escape, `FwReflowView` widget hosting `GtkListView` + `GtkSingleSelection` + `GtkSignalListItemFactory` driven by per-kind CSS classes, 720 px reading-column cap, extension-based dispatch in `fw-window.c` between the fixed-layout and reflow pipelines, `*.txt` + `text/plain` added to the file dialog. ASan + UBSan clean. Caught one transfer-full ownership bug on `gtk_list_view_new` during smoke test (see v0.40.0 patchnote).
   - [x] **Phase 2: `FwReflowDocumentFb2`** (v0.41.0; libxml2 rewrite v0.57.0). v0.41.0: GMarkupParser-based walker producing CHAPTER markers + nested HEADING + PARAGRAPH (with inline Pango markup) + BLOCKQUOTE + HR + IMAGE (resolved against `<binary>` base64 → `GdkTexture`). v0.57.0 swap: rewritten as a libxml2 tree walker mirroring foliate's STYLE / SECTION / POEM / BODY transform tables in C dispatch. Three-pass open (metadata → binaries → body); same inline-stack auto-close pattern as EPUB / MOBI; encoding declarations handled natively by libxml2. Bare `.fb2` only; `.fb2.zip` is a follow-up.
   - [x] **Phase 3: `FwReflowDocumentEpub`** (v0.42.0; libxml2 + nav.xhtml in v0.56.0). Original v0.42.0: libarchive ZIP read → container.xml → OPF → manifest + spine + `dc:` metadata; per-chapter XHTML walked through GMarkupParser into HEADING / PARAGRAPH / BLOCKQUOTE / CODE / IMAGE / HR / LI blocks; NCX → TOC; manifest images → `GdkTexture` hash keyed by resolved zip path and manifest id. v0.56.0 swap: chapter walker switched to libxml2's `htmlReadMemory` (tolerant of malformed XHTML, matches foliate's DOMParser); EPUB 3 `nav.xhtml` added as TOC fallback when NCX is absent or empty (foliate's `parseNav` ported to C). Tested clean on five Calibre EPUBs.
@@ -279,7 +280,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 ### Keyboard-first operation
 
 - [x] **Shortcut-table completeness audit (re-run 2026-07-17).** The accelerator table (`fw-application.c`) and the Keyboard Shortcuts dialog rows (`fw-window.c`) stay a 1:1 match: comic layout toggles, search navigation, reading overlays, rotation, and printing are all bound and documented, and the new F12 "Hide chrome" toggle (v0.81.0) was added to both in the same change. No gaps. Re-run after any future feature lands.
-- [x] **Vim-style `j`/`k`/`gg`/`G` bindings: evaluated, not adopted (decision recorded).** Considered as part of this phase, since tiling-WM users skew toward keyboard-heavy workflows, but `CLAUDE.md`'s scope discipline explicitly excludes vim bindings, and Phase 14's own "Explicitly NOT borrowing" list already declines Zathura's vim keybindings by name. Recording the decision here rather than silently skipping it: Arrow keys, Page Up/Down, Home/End already cover the same navigation surface, and a second binding layer would cut against a stated non-goal. Not doing this.
+- [x] **Vim-style `j`/`k`/`gg`/`G` bindings: evaluated, not adopted (decision recorded).** Considered as part of this phase, since tiling-WM users skew toward keyboard-heavy workflows, but `AGENTS.md`'s scope discipline explicitly excludes vim bindings, and Phase 14's own "Explicitly NOT borrowing" list already declines Zathura's vim keybindings by name. Recording the decision here rather than silently skipping it: Arrow keys, Page Up/Down, Home/End already cover the same navigation surface, and a second binding layer would cut against a stated non-goal. Not doing this.
 - [x] **Distraction-free windowed mode (no-chrome toggle) (v0.81.0).** New `win.toggle-chrome` action (F12, mnemonic sibling of F11) hides the `GtkHeaderBar` titlebar and, if open, the floating TOC (remembering it was open so the same key restores both), without leaving the windowed/tiled state. Additive: F11 fullscreen is untouched. Listed in the Keyboard Shortcuts dialog under View.
 
 ### GNOME-session independence
@@ -352,7 +353,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 ---
 
 ## Deferred (v2.0+ / Strictly Out of Scope for 1.0)
-*Listed so the architecture doesn't preclude them. 1.0 has shipped; these ranks now live in Phase 21 above (single-page is rank 8, thumbnail sidebar rank 7, presentation rank 16, configurable keybindings rank 15). This section records the original post-1.0 list.*
+*Listed so the architecture doesn't preclude them. 1.0 has shipped; these ranks now live in Phase 21 below (single-page is rank 8, thumbnail sidebar rank 7, presentation rank 16, configurable keybindings rank 15). This section records the original post-1.0 list.*
 
 - [ ] Single page view mode
 - [ ] Thumbnail sidebar (alternative to TOC)
@@ -390,7 +391,7 @@ recorded open at the end.*
 
 - [x] **Stage 0 hygiene (docs/CI repair).** The CI workflow still installed
       and named `libadwaita-devel` and its comment claimed the app requires
-      libadwaita (dropped at v0.80.0); CLAUDE.md's test-suite list omitted
+      libadwaita (dropped at v0.80.0); AGENTS.md's test-suite list omitted
       the registered `stress-reflow` and claimed the corpus default was
       `/home/bdkl/docs/Calibre Library/` when the registered tests default
       to the gitignored `.testfiles/`; `tests/README.md` still said
@@ -480,26 +481,21 @@ recorded open at the end.*
       README lede/metadata format lists gain CB7/CBT/TXT, both "(planned)"
       labels replaced with the shipped versions, F12 + shortcuts-dialog rows
       added, publisher styles/progress/ComicInfo/F12 features documented;
-      tests/README gains regress-phase20; CLAUDE.md gains TXT, fw-comicinfo
+      tests/README gains regress-phase20; AGENTS.md gains TXT, fw-comicinfo
       and fw-dialog-widgets; metainfo gains TXT; *.fb2.zip added to the
       file-dialog filter to match the shipped support.)*
-- [ ] **Blitz candidates:** the 1.0.0 maintenance pass (meson/spec/CLAUDE/
-      metainfo 1.0.0 entry/README sweep - agent-ready); the announcement
-      retrospective (becomes the tag message verbatim); vir-gtk-capi
-      adoption in the same stage as the tag (dependency-ordered with
-      vir-gtk's capi lane; if that slips, this is 1.0.1 work). Post-1.0
-      ranks: reflow auto-reload parity; thumbnail sidebar; presentation
-      mode; single-page view; the S-bundle (pinch zoom, stext pre-warm,
-      MD images, recolor keys); fw-window.c split on go.
-      *(2026-09-13: the maintenance pass and the retrospective are DONE in
-      the v1.0.0 release commits; vir-gtk-capi stays dependency-ordered on
-      vir-gtk's capi lane, 1.0.1 fallback per the recorded decision; the
-      post-1.0 ranks are untouched. Box stays open on the capi rider.)*
-- [ ] **GitHub presentation (workspace batch):** description rewrite
-      (265 chars, leads with C17+GTK4); topics drop cpp (zero C++ files),
-      add pdf/xps/mobi/cbz/flatpak/wayland; the v1.0.0 GitHub Release body
-      is drafted in the audit ledger, ready when the tag lands; wiki off /
-      discussions on at the 1.0 push. Awaiting Brandon's go.
+- [x] **Blitz candidates:** the 1.0.0 maintenance pass and the announcement
+      retrospective shipped in the v1.0.0 release commits (2026-09-13);
+      vir-gtk-capi adoption was superseded when the vir-gtk C API lane was
+      retired; the post-1.0 ranks (reflow auto-reload parity, thumbnail
+      sidebar, presentation mode, single-page view, the S-bundle,
+      fw-window.c split) moved into Phase 21 below, which owns them now.
+      Box closed 2026-12-18. (Historical note named CLAUDE.md before the
+      AGENTS.md rename.)
+- [x] **GitHub presentation (workspace batch):** shipped. The repo
+      description and topics were reworked live on GitHub (cpp dropped;
+      pdf/xps/mobi/epub/cbz/flatpak/wayland among the live topics).
+      Verified against the live repo 2026-12-18.
 
 
 ## Phase 21: Post-1.0 Feature Lane (final audit, ranked)
@@ -539,9 +535,9 @@ recorded open at the end.*
 - [x] MED: Dead-code sweep:
   *(DONE 2026-09-15: all six removals approved via prompts and executed, one hygiene commit per interface: cache dead API, webview PositionRequest machinery, MOBI eager GdkTexture decode, cmp comparators, fw_document_close wrapper + slot, reflow close chain.)* fw_cache_get_page + fw_cache_page_ready (zero callers); webview PositionRequest machinery (~55 lines, duplicated by the live user-script path); MOBI eager GdkTexture decode (never read); fw_document_close wrapper + reflow close chain (both dead lifecycles); cmp_uint/cmp_guint32 duplicates.
 - [x] MED: Docs residue:
-  *(DONE 2026-09-15: text/plain in the desktop MimeType; the DnD decision recorded in spec 5.3; section 2 renumbered sequentially with real state keys; fallback claim qualified for TXT/MD; all named CLAUDE/README/roadmap/tests-README stale bits fixed; the gschema descriptions moved to the WebKit vocabulary.)* desktop MimeType missing text/plain (TXT claimed by spec + shipped in the file dialog); spec drag-and-drop still "TBD" (decided in code v0.10); two sections numbered 2.4 + state-sketch keys zoom/scroll_y (code: zoom_level/scroll_position); fallback-to-MuPDF claim false for TXT/MD under fixed-pages mode; CLAUDE.md stale bits ("three stress tests" → seven, 6/7 ASan posture, Phase 6 open → shipped, get_resources "EPUB-only" → EPUB+MOBI, reflow gate missing Markdown, scope list missing TXT, Calibre-Library-as-default-corpus); roadmap corpus-root box + screenshots box + fw-window line count; README HiDPI shipped-claim + Phase 13.1 parenthetical + "5-figure" textbook; spec search debounce 300ms → GtkSearchEntry 150ms default; tests/README FW_TEST_CORPUS_ROOT is runtime, not configure-time.
+  *(DONE 2026-09-15: text/plain in the desktop MimeType; the DnD decision recorded in spec 5.3; section 2 renumbered sequentially with real state keys; fallback claim qualified for TXT/MD; all named CLAUDE/README/roadmap/tests-README stale bits fixed; the gschema descriptions moved to the WebKit vocabulary.)* desktop MimeType missing text/plain (TXT claimed by spec + shipped in the file dialog); spec drag-and-drop still "TBD" (decided in code v0.10); two sections numbered 2.4 + state-sketch keys zoom/scroll_y (code: zoom_level/scroll_position); fallback-to-MuPDF claim false for TXT/MD under fixed-pages mode; AGENTS.md stale bits ("three stress tests" → seven, 6/7 ASan posture, Phase 6 open → shipped, get_resources "EPUB-only" → EPUB+MOBI, reflow gate missing Markdown, scope list missing TXT, Calibre-Library-as-default-corpus); roadmap corpus-root box + screenshots box + fw-window line count; README HiDPI shipped-claim + Phase 13.1 parenthetical + "5-figure" textbook; spec search debounce 300ms → GtkSearchEntry 150ms default; tests/README FW_TEST_CORPUS_ROOT is runtime, not configure-time.
 - [x] MED: Em-dash ban:
-  *(DONE 2026-09-15: zero rendered em-dashes across roadmap, README (entities included), CLAUDE, spec, tests/README, foliate-rewrite, and the patchnotes title + newest entries; all listed slop kills applied except the AGPL sentence trio, deliberately kept verbatim-per-document for licensing clarity.)* 348 rendered violations (roadmap 152 bold-label separators, README 68 including mdash entities, CLAUDE.md 47, foliate-rewrite 47, spec 29); plus slop kills: "Best-in-Class UX" Phase-14 tagline, "Leveraging", "Seamless Auto-Reload", "marquee delivery", "design north star", "utilizing", "seamless" duplicated across README/roadmap, "core performance differentiator" duplicated spec/CLAUDE.
+  *(DONE 2026-09-15: zero rendered em-dashes across roadmap, README (entities included), CLAUDE, spec, tests/README, foliate-rewrite (file since deleted), and the patchnotes title + newest entries; all listed slop kills applied except the AGPL sentence trio, deliberately kept verbatim-per-document for licensing clarity.)* 348 rendered violations (roadmap 152 bold-label separators, README 68 including mdash entities, AGENTS.md 47, foliate-rewrite 47, spec 29); plus slop kills: "Best-in-Class UX" Phase-14 tagline, "Leveraging", "Seamless Auto-Reload", "marquee delivery", "design north star", "utilizing", "seamless" duplicated across README/roadmap, "core performance differentiator" duplicated spec/CLAUDE.
 - [x] MED: GitHub:
   *(DONE 2026-09-15: manifest bumped to MuPDF 1.28.2 + x-checker-data on both sources; CI hardened (SHA pin, concurrency, weekly schedule probe, stress harness compiles, regress targets run); release.yml publishes the tag annotation verbatim; dependabot (actions-only) + a bug template added; the no-force-push rulesets are active on main and v* tags per Brandon's go. Flathub: submission prep done (docs/flathub-submission.md), the submission itself rides the blitz release tag per decision.)* manifest bundles MuPDF 1.27.1 while dev/CI link 1.28.2 (bump + stress soak before the next Flatpak build); Flathub gate now open (type:git+tag verified); submission prep + x-checker-data on Brandon's go; no tag-triggered release automation; CI hardening (SHA pin, concurrency, schedule probe, compile the stress harness); optional no-force-push ruleset for the v1.0.0 anchor; issue template + actions-only dependabot.
 - [x] LOW: Robustness:
@@ -549,7 +545,7 @@ recorded open at the end.*
 - [x] LOW: Comment truth batch (19 items, FINAL-REPORT L5):
   *(DONE 2026-09-15: all items corrected; O1 fw-window.c module header and O3 the no-source-globs comment landed in the same pass; O2 the CBR setjmp block rode the memory-safety commit; the fw-webview.h registry wording verified accurate as-is.)* window reflow-search fields that live in fw-webview, kinetic-scrolling ownership parenthetical, MOBI block-model ghosts, "FB2/TXT to come", residual FwReflowView refs, epub_encryption_is_drm cross-ref, cache header strategy/window numbers, "display lists", unreachable thumb_worker branch, CBR header threading paragraph, DjVu stale search comment pair, fw-state.h reflow_block dead field, fw-sandbox Phase-15 wording, zoom-storm header, fw-webview registry mechanism.
 - [x] LOW: Housekeeping:
-  *(DONE 2026-09-15: .claude/settings.local.json deleted and /.claude/ + /.cache/ ignored by the repo; both .gitignore tombstones pruned; compile_commands.json now a relative symlink with the recreate step documented in CLAUDE.md; i18n scaffold left as boilerplate per the audit.)* delete .claude/ + add /.claude/ and /.cache/ to repo .gitignore; relative compile_commands.json symlink + document the recreate step; prune framework-spec.md and claude.run .gitignore tombstones; i18n scaffold implies translatability that does not exist (localization = full string-marking pass).
+  *(DONE 2026-09-15: .claude/settings.local.json deleted and /.claude/ + /.cache/ ignored by the repo; both .gitignore tombstones pruned; compile_commands.json now a relative symlink with the recreate step documented in AGENTS.md; i18n scaffold left as boilerplate per the audit.)* delete .claude/ + add /.claude/ and /.cache/ to repo .gitignore; relative compile_commands.json symlink + document the recreate step; prune framework-spec.md and claude.run .gitignore tombstones; i18n scaffold implies translatability that does not exist (localization = full string-marking pass).
 - [ ] Feature candidates logged (FINAL-REPORT L4, ranked):
   *(SLOTTED 2026-09-15 as Phase 21 above, in rank order. The two gated items were ruled the same day: both §13 amendments granted (continue-reading recents and state.json bookmarks are viewer state); the Markdown highlighter rides a hand-rolled tokenizer, no new dependency; the fw-window split stays tracked on explicit go.)* reflow auto-reload parity (#1); PDF page labels; window geometry persistence; recolor light/dark keys; reading measure control; reflow print parity-or-disable; thumbnail sidebar; single-page mode; stext pre-warm; Markdown local images (syntax highlighting = the one dependency-flagged item); pinch-zoom; DjVu margin-crop; idle cursor hide. §13-GATED on Brandon's ruling: Open Recent, navigation bookmarks.
 

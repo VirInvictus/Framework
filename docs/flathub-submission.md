@@ -1,7 +1,8 @@
 # Flathub Submission Checklist
 
-Prepared 2026-09-15 per Brandon's go: prep now, submit after the blitz
-release tag (1.0.1) exists. The in-repo manifest
+Prepared 2026-09-15 per Brandon's go; updated 2026-12-18. The release
+gate long since passed (stable tags ship continuously; the manifest
+tracks the newest `v*` tag automatically). The in-repo manifest
 (`io.github.virinvictus.framework.yml`) is the source; the Flathub repo
 carries its copy.
 
@@ -35,9 +36,11 @@ carries its copy.
    `org.gnome.Platform//50` and `org.gnome.Sdk//50`, then
    `flatpak-builder --run` the app; confirm the schema post-install step
    still fires and the app launches.
-6. `appstream-compose` validation runs inside the build; the 128px PNG
-   icon must remain the only pixel-validated hicolor icon that
-   GdkPixbuf cannot parse (SVGs stay `-Dflatpak=true`-gated).
+6. `appstream-compose` validation runs inside the build. The SVG icons
+   stay gated to non-Flatpak builds (`if not get_option('flatpak')` in
+   `data/icons/meson.build`): Flatpak's export step validates every
+   hicolor icon with GdkPixbuf, and GdkPixbuf cannot parse SVGs here,
+   so only the 128px PNG may export into a Flatpak build.
 7. Open the submission PR in the Flathub repo. The automated bot
    (`flathub/buildbot`) builds all arches; first review covers the
    manifest cleanliness, screenshots, and the OARS rating (default, no

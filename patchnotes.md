@@ -2,6 +2,13 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.10 (2026-12-18): Reconcile docs with code and prune superseded files
+
+### Changed
+
+* **Documentation now matches the code.** AGENTS.md names the real build objects (`libframework-core.a.p`), source lists (`framework_lib_sources`), registered test names, all three benchmarks, and the live `webview_pos` state field; spec.md gains the reflow chrome swap and reflow page label in the header-bar table, the `--version` and `--self-test` CLI flags, the three bundled font families and reflow sidebar in the project tree, the correct sidebar icon, cache-miss placeholder, page-gap behavior, `GtkUriLauncher` link handling, and the real unsupported-format dialog text; README.md documents the rotate, reflow page-turn, search-bar Enter, and reading-settings features and shortcuts, drops internal dev trivia (symbols, phase numbers, a stale checklist note) from user-facing prose, and its Influences section now cites upstream projects by name instead of gitignored local paths, deleted files, or pre-1.0 version labels. The Flathub checklist no longer frames itself as waiting for a 2026-09 tag, and its icon-gating note states the actual rule (SVGs install only outside Flatpak because Flatpak's GdkPixbuf validation cannot parse them). roadmap.md says AGENTS.md, points at Phase 21 in the right direction, and records the shipped GitHub presentation work. No code changes; docs and metadata only (#23).
+* **Superseded files pruned.** `docs/foliate-rewrite.md` (the 393-line Phase 13.1 block-model design, superseded by the Phase 17 WebKitGTK pivot and deleted in v0.76) and `project.done` (a stale v1.0.1-era completion receipt) are removed; the handful of live inbound references in AGENTS.md, roadmap.md, .gitignore, and `src/fw-reflow-document.h` now say the file is gone and history keeps it. Patchnotes are untouched as historical record (#24).
+
 ## v1.0.9 (2026-12-18): Make the stress harness fail loudly and cover reflow formats
 
 ### Fixed
