@@ -46,6 +46,11 @@ GdkTexture      *fw_cache_get_thumbnail  (FwCache         *self,
 
 void             fw_cache_stop          (FwCache         *self);
 
+/* Total bytes currently counted against the byte cap: rendered current
+ * surfaces plus retained previous-zoom slots. Introspection for tests
+ * and tracing; takes the cache lock, so it is not a per-frame call. */
+gsize            fw_cache_get_cached_bytes (FwCache      *self);
+
 void             fw_cache_set_scale_factor (FwCache      *self,
                                             int           scale_factor);
 

@@ -2,6 +2,12 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.7 (2026-12-18): Enforce the byte cap on in-priority cached pages
+
+### Fixed
+
+* **The render cache's byte cap now holds inside the priority window.** Byte-cap eviction used to skip every in-priority page outright, so a zoom storm over visible pages retained each page's demoted old-zoom surfaces forever: `stress-zoom-storm` settled at 1.47 GB against its 1.28 GB cap and failed. Once the outside-priority victim pass is exhausted, a second stage now trims the oldest previous-zoom slot per entry, round after round, until the cap holds or nothing is left to trim; a visible page's live current surface is never touched, and the trim runs under the same lock discipline as the zoom demote path. `stress-zoom-storm` now settles at 1.23 GB and passes. A deterministic pin (`/phase20/cache-bytes-cap-trims-prev-slots` in `regress-phase20`, built on a hand-written 600x600 PNG comic under a 2 MB cap) fails on the old eviction and passes with the trim, backed by a new `fw_cache_get_cached_bytes()` introspection getter (#19).
+
 ## v1.0.6 (2026-12-18): Close reflow injection and WebView policy gaps
 
 ### Fixed

@@ -839,7 +839,10 @@ fw_cache_set_priority (FwCache *self, const int *visible_pages, int n_visible)
    * outside-priority pages (priority pages are never evicted — they're
    * about to be looked at). Pages with in-flight render jobs are also
    * skipped: the worker's `entry` lookup at the store site would race
-   * with eviction otherwise. */
+   * with eviction otherwise.  When the outside-priority pass alone
+   * cannot get under the cap, stage 2 trims the old-zoom slots of
+   * in-priority pages (below): those are conveniences, not display
+   * state. */
   if (self->total_cached_bytes > self->byte_cap) {
     /* TTL+LRU hybrid: sort outside-priority candidates by oldest
      * `last_access_us` and evict from the front. The previous
@@ -875,8 +878,50 @@ fw_cache_set_priority (FwCache *self, const int *visible_pages, int n_visible)
       g_hash_table_remove (self->pages, GINT_TO_POINTER (pg));
     }
     g_array_unref (victims);
+
+    /* Stage 2: the outside-priority pass is exhausted and the cap still
+     * doesn't hold — everything left is in-priority. Their *current*
+     * surfaces stay (the next frames paint them; zooming storm or not,
+     * a visible page must not lose its live texture), but each entry's
+     * old-zoom slots are pure scroll-back conveniences: trim the oldest
+     * slot per entry, round after round, until the cap holds or nothing
+     * is left to trim.  Lock discipline matches the demote path in
+     * fw_cache_start: workers replace only the current surface, so
+     * prev_slots mutate exclusively under self->lock, here and there. */
+    gsize slot_freed = 0;
+    guint slot_dropped = 0;
+    gboolean progress = TRUE;
+    while (self->total_cached_bytes > self->byte_cap && progress) {
+      progress = FALSE;   /* a round with no trims ends the loop */
+      GHashTableIter sit;
+      gpointer skey, svalue;
+      g_hash_table_iter_init (&sit, self->pages);
+      while (g_hash_table_iter_next (&sit, &skey, &svalue)) {
+        if (self->total_cached_bytes <= self->byte_cap)
+          break;
+        CacheEntry *e = svalue;
+        if (e->prev_slot_count == 0)
+          continue;
+        ZoomSlot *oldest = &e->prev_slots[e->prev_slot_count - 1];
+        gsize b = oldest->size_bytes;
+        self->total_cached_bytes -= b;
+        e->prev_slots_bytes     -= b;
+        slot_freed += b;
+        slot_dropped++;
+        zoom_slot_clear (oldest);
+        e->prev_slot_count--;
+        progress = TRUE;
+      }
+    }
+    if (slot_dropped > 0)
+      FW_TRACE_MEM ("byte-cap slot trim: dropped=%u freed=%zu "
+                    "remaining=%zu cap=%zu",
+                    slot_dropped, slot_freed,
+                    self->total_cached_bytes, self->byte_cap);
+
     FW_TRACE_MEM ("byte-cap evict: dropped=%u freed=%zu remaining=%zu cap=%zu",
-                  dropped, freed, self->total_cached_bytes, self->byte_cap);
+                  dropped, freed + slot_freed,
+                  self->total_cached_bytes, self->byte_cap);
   }
 
   FW_TRACE_MEM ("cache after eviction: surfaces=%u parsed=%u priority=%d bytes=%zu",
@@ -1029,6 +1074,17 @@ fw_cache_get_thumbnail (FwCache *self, int page, double page_w, double page_h)
 
   g_mutex_unlock (&self->lock);
   return NULL;
+}
+
+gsize
+fw_cache_get_cached_bytes (FwCache *self)
+{
+  g_return_val_if_fail (FW_IS_CACHE (self), 0);
+
+  g_mutex_lock (&self->lock);
+  gsize bytes = self->total_cached_bytes;
+  g_mutex_unlock (&self->lock);
+  return bytes;
 }
 
 void
