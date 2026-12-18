@@ -70,7 +70,8 @@ main (int argc, char **argv)
     /* Registered meson-test runs pass no args: resolve the canonical
      * sample from the corpus root at runtime (per invocation, no
      * reconfigure — see corpus-root.h). */
-    fallback_path = g_build_filename (fw_test_corpus_root (),
+    g_autofree char *corpus_root = fw_test_corpus_root ();
+    fallback_path = g_build_filename (corpus_root,
                                       "effective-java.pdf", NULL);
     path = fallback_path;
   }

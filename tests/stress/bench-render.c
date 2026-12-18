@@ -132,8 +132,9 @@ main (int argc, char **argv)
      * corpus-root.h). An options-only invocation (e.g.
      * `bench-render --pages 100`) still errors below, preserving the
      * old usage error. */
+    g_autofree char *corpus_root = fw_test_corpus_root ();
     g_autofree char *fallback =
-      g_build_filename (fw_test_corpus_root (), "effective-java.pdf", NULL);
+      g_build_filename (corpus_root, "effective-java.pdf", NULL);
     path = g_steal_pointer (&fallback);
   }
 

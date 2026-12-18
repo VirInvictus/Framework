@@ -10,7 +10,7 @@ you populate yourself.
 ## Populating `.testfiles/`
 
 Copy one file per format into `.testfiles/`, using these exact names
-(the suite and `corpus.json` resolve them by name):
+(the suite resolves them by name):
 
 | Filename | Format | What it exercises |
 |---|---|---|

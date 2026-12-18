@@ -664,16 +664,11 @@ nav_node_is_toc_nav (xmlNode *n)
 {
   if (n->type != XML_ELEMENT_NODE) return FALSE;
   if (g_ascii_strcasecmp ((const char *)n->name, "nav") != 0) return FALSE;
-  for (xmlAttr *a = n->properties; a; a = a->next) {
-    if ((g_ascii_strcasecmp ((const char *)a->name, "type") == 0 ||
-         g_ascii_strcasecmp ((const char *)a->name, "epub:type") == 0)
-        && a->children) {
-      const char *v = (const char *)a->children->content;
-      if (v && g_strstr_len (v, -1, "toc"))
-        return TRUE;
-    }
-  }
-  return FALSE;
+  g_autofree char *v = fw_reflow_xml_get_attr_ci (n, "type");
+  if (v && g_strstr_len (v, -1, "toc"))
+    return TRUE;
+  g_autofree char *v2 = fw_reflow_xml_get_attr_ci (n, "epub:type");
+  return v2 && g_strstr_len (v2, -1, "toc") != NULL;
 }
 
 static char *
@@ -714,14 +709,7 @@ nav_walk_toc_a_links (FwReflowDocumentEpub *self, xmlNode *node,
   for (xmlNode *n = node; n; n = n->next) {
     if (n->type != XML_ELEMENT_NODE) continue;
     if (g_ascii_strcasecmp ((const char *)n->name, "a") == 0) {
-      const char *href = NULL;
-      for (xmlAttr *a = n->properties; a; a = a->next) {
-        if (g_ascii_strcasecmp ((const char *)a->name, "href") == 0
-            && a->children) {
-          href = (const char *)a->children->content;
-          break;
-        }
-      }
+      g_autofree char *href = fw_reflow_xml_get_attr_ci (n, "href");
       if (href) {
         const char *frag = strchr (href, '#');
         g_autofree char *base =
@@ -1521,7 +1509,9 @@ epub_produce_html (FwReflowDocument  *doc,
       for (xmlNodePtr c = body->children; c; c = c->next) {
         xmlBufferEmpty (buf);
         htmlNodeDump (buf, d, c);
-        g_string_append (sections, (const char *) xmlBufferContent (buf));
+        const xmlChar *dumped = xmlBufferContent (buf);
+        if (dumped)
+          g_string_append (sections, (const char *) dumped);
       }
       g_string_append (sections, "</section>");
     }

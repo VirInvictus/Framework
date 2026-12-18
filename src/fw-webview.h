@@ -49,6 +49,13 @@ void       fw_webview_scroll_to_anchor   (FwWebView    *self,
 void       fw_webview_scroll_by_page     (FwWebView    *self,
                                           int           dir);
 
+/* Jump to the very end of the document (End key in reflow mode). */
+void       fw_webview_scroll_to_end      (FwWebView    *self);
+
+/* Copy the page's current selection through WebKit's editing command
+ * (Ctrl+C in reflow mode; the WebView owns its selection). */
+void       fw_webview_copy_selection     (FwWebView    *self);
+
 /* Restore a previously-saved position JSON.  Queues until after the next
  * page load completes if necessary. */
 void       fw_webview_restore_position   (FwWebView    *self,

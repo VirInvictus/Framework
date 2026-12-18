@@ -343,6 +343,16 @@ view_pair_first (FwView *self, int i)
   return (i < j) ? i : j;
 }
 
+/* The (page, intra-page-fraction) scroll anchor used around layout
+ * changes; defined below next to its users. */
+typedef struct {
+  int    page;
+  double frac_y;
+} FwScrollAnchor;
+
+static FwScrollAnchor capture_scroll_anchor  (FwView *self);
+static void           restore_scroll_anchor (FwView *self, FwScrollAnchor a);
+
 /* The single source of a page's widget-space X, shared by the snapshot
  * loop, the loupe, widget→doc mapping, the zoom anchor, and search-hit
  * reveal. Each of those used to re-derive single-page centering on its
@@ -1425,23 +1435,12 @@ fw_view_set_zoom (FwView *self, double zoom)
    * "fraction of current page" correctly identifies the user as
    * looking at the page's center (50%). After zoom, the same
    * page-fraction should still be at viewport center. */
-  int anchor_page = -1;
-  double anchor_frac_y = 0;
+  FwScrollAnchor anchor = capture_scroll_anchor (self);
+  int anchor_page = anchor.page;
   double anchor_frac_x = 0.5;
   gboolean have_x_anchor = FALSE;
   int widget_w = gtk_widget_get_width (GTK_WIDGET (self));
 
-  if (self->vadjustment && self->page_y_offsets && self->page_count > 0) {
-    double scroll_y = gtk_adjustment_get_value (self->vadjustment);
-    anchor_page = fw_view_get_current_page (self);
-    if (anchor_page >= 0 && anchor_page < self->page_count &&
-        self->page_heights[anchor_page] > 0) {
-      anchor_frac_y = (scroll_y - self->page_y_offsets[anchor_page])
-                    / self->page_heights[anchor_page];
-      if (anchor_frac_y < 0) anchor_frac_y = 0;
-      if (anchor_frac_y > 1) anchor_frac_y = 1;
-    }
-  }
   if (anchor_page >= 0 && self->hadjustment && widget_w > 0
       && self->page_widths[anchor_page] > 0) {
     /* Page's pre-zoom widget X via the shared pair-aware helper (the
@@ -1461,13 +1460,10 @@ fw_view_set_zoom (FwView *self, double zoom)
   self->zoom = zoom;
   recompute_layout (self);
 
-  if (anchor_page >= 0 && self->vadjustment && self->page_y_offsets) {
-    double new_val = self->page_y_offsets[anchor_page]
-                   + anchor_frac_y * self->page_heights[anchor_page];
+  if (anchor_page >= 0)
     FW_TRACE_VIEW ("scroll restore: page=%d frac_y=%.3f frac_x=%.3f",
-                    anchor_page, anchor_frac_y, anchor_frac_x);
-    gtk_adjustment_set_value (self->vadjustment, new_val);
-  }
+                    anchor_page, anchor.frac_y, anchor_frac_x);
+  restore_scroll_anchor (self, anchor);
   if (have_x_anchor && self->hadjustment && anchor_page >= 0) {
     /* Find the scroll_x that makes the same page-fraction land at
      * viewport center after the new layout — the inverse of
@@ -1913,6 +1909,40 @@ on_loupe_setting_changed (GSettings *settings, const char *key, gpointer user_da
   gtk_widget_queue_draw (GTK_WIDGET (self));
 }
 
+/* The (page, intra-page-fraction) scroll anchor captured before a
+ * layout-affecting change (zoom, rotation, crop, comic-mode toggles —
+ * each changes page heights, so a raw scroll_y would land on a
+ * different page) and restored after recompute_layout. One definition
+ * instead of the four copies that used to drift in
+ * fw_view_set_zoom / view_apply_layout_change / on_crop_setting_changed. */
+static FwScrollAnchor
+capture_scroll_anchor (FwView *self)
+{
+  FwScrollAnchor a = { .page = -1, .frac_y = 0 };
+  if (self->vadjustment && self->page_y_offsets && self->page_count > 0) {
+    double scroll_y = gtk_adjustment_get_value (self->vadjustment);
+    a.page = fw_view_get_current_page (self);
+    if (a.page >= 0 && a.page < self->page_count
+        && self->page_heights[a.page] > 0) {
+      a.frac_y = (scroll_y - self->page_y_offsets[a.page])
+               / self->page_heights[a.page];
+      if (a.frac_y < 0) a.frac_y = 0;
+      if (a.frac_y > 1) a.frac_y = 1;
+    }
+  }
+  return a;
+}
+
+static void
+restore_scroll_anchor (FwView *self, FwScrollAnchor a)
+{
+  if (a.page >= 0 && self->vadjustment && self->page_y_offsets) {
+    double new_val = self->page_y_offsets[a.page]
+                   + a.frac_y * self->page_heights[a.page];
+    gtk_adjustment_set_value (self->vadjustment, new_val);
+  }
+}
+
 /* Common path for the three layout-affecting comic-mode toggles
  * (manga, webtoon, facing-pages). Each one changes total_height /
  * y_offsets so we capture the (page, intra-page-fraction) anchor
@@ -1921,28 +1951,11 @@ on_loupe_setting_changed (GSettings *settings, const char *key, gpointer user_da
 static void
 view_apply_layout_change (FwView *self)
 {
-  int anchor_page = -1;
-  double anchor_frac_y = 0;
-  if (self->vadjustment && self->page_y_offsets && self->page_count > 0) {
-    double scroll_y = gtk_adjustment_get_value (self->vadjustment);
-    anchor_page = fw_view_get_current_page (self);
-    if (anchor_page >= 0 && anchor_page < self->page_count
-        && self->page_heights[anchor_page] > 0) {
-      anchor_frac_y = (scroll_y - self->page_y_offsets[anchor_page])
-                    / self->page_heights[anchor_page];
-      if (anchor_frac_y < 0) anchor_frac_y = 0;
-      if (anchor_frac_y > 1) anchor_frac_y = 1;
-    }
-  }
+  FwScrollAnchor anchor = capture_scroll_anchor (self);
 
   recompute_layout (self);
 
-  if (anchor_page >= 0 && self->vadjustment && self->page_y_offsets) {
-    double new_val = self->page_y_offsets[anchor_page]
-                   + anchor_frac_y * self->page_heights[anchor_page];
-    gtk_adjustment_set_value (self->vadjustment, new_val);
-  }
-
+  restore_scroll_anchor (self, anchor);
   update_cache_priority (self);
 }
 
@@ -1991,19 +2004,7 @@ on_crop_setting_changed (GSettings *settings, const char *key, gpointer user_dat
    * changes — pages get shorter when crop turns on (or longer when it
    * turns off), and the same scroll_y would otherwise point to a
    * different page. Same pattern fw_view_set_zoom uses for zoom. */
-  int anchor_page = -1;
-  double anchor_frac_y = 0;
-  if (self->vadjustment && self->page_y_offsets && self->page_count > 0) {
-    double scroll_y = gtk_adjustment_get_value (self->vadjustment);
-    anchor_page = fw_view_get_current_page (self);
-    if (anchor_page >= 0 && anchor_page < self->page_count
-        && self->page_heights[anchor_page] > 0) {
-      anchor_frac_y = (scroll_y - self->page_y_offsets[anchor_page])
-                    / self->page_heights[anchor_page];
-      if (anchor_frac_y < 0) anchor_frac_y = 0;
-      if (anchor_frac_y > 1) anchor_frac_y = 1;
-    }
-  }
+  FwScrollAnchor anchor = capture_scroll_anchor (self);
 
   if (enabled && self->document) {
     /* Snapshot the current visible page's content bbox; convert to
@@ -2052,12 +2053,7 @@ on_crop_setting_changed (GSettings *settings, const char *key, gpointer user_dat
 
   /* Restore the (page, frac) anchor after the layout has applied the
    * new crop fractions. */
-  if (anchor_page >= 0 && self->vadjustment && self->page_y_offsets) {
-    double new_val = self->page_y_offsets[anchor_page]
-                   + anchor_frac_y * self->page_heights[anchor_page];
-    gtk_adjustment_set_value (self->vadjustment, new_val);
-  }
-
+  restore_scroll_anchor (self, anchor);
   update_cache_priority (self);
 }
 

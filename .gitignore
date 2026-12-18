@@ -35,8 +35,8 @@ subprojects/
 
 # Local test corpus — copyrighted sample documents, never committed.
 # The stress/bench suite resolves this directory by default (override
-# with FW_TEST_CORPUS_ROOT). See tests/corpus.json for the expected
-# filenames and tests/README.md for how to populate it.
+# with FW_TEST_CORPUS_ROOT). The expected filenames and how to
+# populate the directory are documented in tests/README.md.
 .testfiles/
 
 # OS junk

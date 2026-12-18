@@ -47,7 +47,7 @@
 
 /* One sample per backend, resolved against the corpus root (see
  * resolve_corpus_root). Filenames match the .testfiles layout and
- * tests/corpus.json. Missing files are skipped (not failures), so a
+ * tests/README.md. Missing files are skipped (not failures), so a
  * partially-populated corpus still runs. */
 static const char *CORPUS_FILES[] = {
   "effective-java.pdf",            /* PDF — textbook, 901pp, font/code-heavy */

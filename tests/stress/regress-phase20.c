@@ -679,7 +679,12 @@ test_sidebar_models_released (void)
   }
 
   GtkWidget *fixed = g_object_ref_sink (GTK_WIDGET (fw_sidebar_new ()));
-  GtkWidget *fixed_scroll = gtk_widget_get_first_child (fixed);
+  /* Structure (v1.0.11): sidebar → content box (filter bar + scroll) |
+   * placeholder; the model chain under the list view is unchanged
+   * (selection → tree model → root store). */
+  GtkWidget *fixed_content = gtk_widget_get_first_child (fixed);
+  GtkWidget *fixed_bar = gtk_widget_get_first_child (fixed_content);
+  GtkWidget *fixed_scroll = gtk_widget_get_next_sibling (fixed_bar);
   GtkWidget *fixed_list = gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (fixed_scroll));
   GtkSelectionModel *fixed_selection = gtk_list_view_get_model (GTK_LIST_VIEW (fixed_list));
   gpointer tree = gtk_single_selection_get_model (GTK_SINGLE_SELECTION (fixed_selection));
@@ -688,7 +693,12 @@ test_sidebar_models_released (void)
   g_object_add_weak_pointer (G_OBJECT (root), &root);
 
   GtkWidget *reflow = g_object_ref_sink (GTK_WIDGET (fw_reflow_sidebar_new ()));
-  GtkWidget *reflow_scroll = gtk_widget_get_first_child (reflow);
+  /* Structure (v1.0.11): sidebar → content box (filter bar + scroll);
+   * the model chain under the list view is unchanged (selection →
+   * filter model → store). */
+  GtkWidget *reflow_box = gtk_widget_get_first_child (reflow);
+  GtkWidget *reflow_bar = gtk_widget_get_first_child (reflow_box);
+  GtkWidget *reflow_scroll = gtk_widget_get_next_sibling (reflow_bar);
   GtkWidget *reflow_list = gtk_scrolled_window_get_child (GTK_SCROLLED_WINDOW (reflow_scroll));
   gpointer reflow_selection = gtk_list_view_get_model (GTK_LIST_VIEW (reflow_list));
   g_object_add_weak_pointer (G_OBJECT (reflow_selection), &reflow_selection);

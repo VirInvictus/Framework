@@ -144,6 +144,77 @@ fw_reflow_url_is_script (const char *value)
   return FALSE;
 }
 
+char *
+fw_reflow_xml_get_attr_ci (xmlNodePtr node, const char *name)
+{
+  if (!node || !name)
+    return NULL;
+  for (xmlAttr *a = node->properties; a; a = a->next) {
+    if (g_ascii_strcasecmp ((const char *) a->name, name) != 0)
+      continue;
+    if (!a->children)
+      return NULL;
+    xmlChar *joined = xmlNodeListGetString (node->doc, a->children, 1);
+    if (!joined)
+      return NULL;
+    char *out = g_strdup ((const char *) joined);
+    xmlFree (joined);
+    return out;
+  }
+  return NULL;
+}
+
+char *
+fw_reflow_bytes_to_utf8 (const char *data, gsize len)
+{
+  /* UTF-8 BOM: strip, then fall through to the normal validate path
+   * (bytes after a BOM are not automatically valid UTF-8). */
+  if (len >= 3 && (guchar) data[0] == 0xEF &&
+      (guchar) data[1] == 0xBB && (guchar) data[2] == 0xBF) {
+    data += 3;
+    len -= 3;
+  } else if (len >= 2 && (guchar) data[0] == 0xFF &&
+             (guchar) data[1] == 0xFE) {
+    /* UTF-16LE BOM */
+    g_autoptr (GError) e = NULL;
+    char *out = g_convert (data + 2, len - 2, "UTF-8", "UTF-16LE",
+                           NULL, NULL, &e);
+    if (out)
+      return out;
+  } else if (len >= 2 && (guchar) data[0] == 0xFE &&
+             (guchar) data[1] == 0xFF) {
+    /* UTF-16BE BOM */
+    g_autoptr (GError) e = NULL;
+    char *out = g_convert (data + 2, len - 2, "UTF-8", "UTF-16BE",
+                           NULL, NULL, &e);
+    if (out)
+      return out;
+  }
+
+  if (len == 0)
+    return g_strdup ("");
+
+  if (g_utf8_validate_len (data, len, NULL) &&
+      !memchr (data, '\0', len))
+    return g_strndup (data, len);
+
+  /* Not (clean) UTF-8: Latin-1 always succeeds on arbitrary bytes. */
+  g_autoptr (GError) e = NULL;
+  char *out = g_convert (data, len, "UTF-8", "ISO-8859-1",
+                         NULL, NULL, &e);
+  if (!out)
+    out = g_strdup ("");
+  if (memchr (out, '\0', strlen (out))) {
+    GString *clean = g_string_sized_new (strlen (out));
+    for (const char *p = out; *p; p++)
+      if (*p != '\0')
+        g_string_append_c (clean, *p);
+    g_free (out);
+    out = g_string_free (clean, FALSE);
+  }
+  return out;
+}
+
 gboolean
 fw_reflow_uri_is_external (const char *uri)
 {

@@ -24,6 +24,26 @@ const char *fw_reflow_reading_css (void);
 /* Locate <body> in a parsed HTML tree, or NULL. */
 xmlNodePtr  fw_reflow_html_find_body (xmlNodePtr root);
 
+/* Read one attribute as an owned GLib string (caller frees with
+ * g_free), matching by ASCII case-insensitive name. Entity-safe:
+ * attributes containing &amp; / &quot; / numeric refs split into
+ * multiple xmlAttr->children nodes in libxml2, and a raw
+ * `attr->children->content` read silently truncates at the first
+ * entity (or reads NULL) — xmlNodeListGetString joins the whole chain.
+ * Returns NULL when the attribute is absent or has no content. */
+char       *fw_reflow_xml_get_attr_ci (xmlNodePtr  node,
+                                       const char *name);
+
+/* Normalize a freshly-read byte buffer to a NUL-terminated UTF-8
+ * string, shared by the text-ish reflow backends (TXT, Markdown).
+ * Strips a UTF-8 BOM (then still validates), unwraps UTF-16LE/BE via
+ * their BOMs, validates UTF-8, falls back to Latin-1 (never fails on
+ * arbitrary bytes), and drops embedded NUL bytes so downstream
+ * strlen-based consumers cannot truncate silently. Caller frees with
+ * g_free. */
+char       *fw_reflow_bytes_to_utf8   (const char *data,
+                                       gsize       len);
+
 /* TRUE when a URL resolves to a script scheme (javascript:/vbscript:),
  * tolerating the embedded tab/LF/CR that HTML URL parsing strips. For
  * backends that emit anchors directly instead of going through

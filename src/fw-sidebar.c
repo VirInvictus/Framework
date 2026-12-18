@@ -65,6 +65,12 @@ fw_toc_item_new (const char *title, int page)
 
 struct _FwSidebar {
   GtkWidget         parent_instance;
+  GtkBox            *content;           /* filter entry + list, or placeholder */
+  GtkSearchBar      *filter_bar;
+  GtkSearchEntry    *filter_entry;
+  GListStore        *source_store;      /* pristine FwTocItem tree; the
+                                         * visible root_store is rebuilt
+                                         * from it when filtering */
   GtkScrolledWindow *scroll;
   GtkListView       *list_view;
   GtkLabel          *placeholder;
@@ -72,7 +78,6 @@ struct _FwSidebar {
   GtkTreeListModel  *tree_model;        /* wraps root_store, lazy-expand */
   GtkSingleSelection *selection;
   int                highlighted_page;
-  gboolean           suppress_select_signal;
 };
 
 G_DEFINE_FINAL_TYPE (FwSidebar, fw_sidebar, GTK_TYPE_WIDGET)
@@ -178,6 +183,163 @@ fw_sidebar_new (void)
   return g_object_new (FW_TYPE_SIDEBAR, NULL);
 }
 
+/* ── Live TOC filter (sioyek-inspired outline filter) ─────────────── *
+ *
+ * The visible tree is REBUILT from the pristine source store rather
+ * than filtered in place: GtkFilterListModel over GtkTreeListModel
+ * rows proved fragile on this GTK build, and a rebuild keeps the
+ * model stack (root_store → tree_model → selection) identical to the
+ * unfiltered one, so highlighting and expansion keep working. */
+
+static gboolean
+item_subtree_matches (FwTocItem *item, const char *text)
+{
+  if (!text || !*text)
+    return TRUE;
+  if (item->title && *item->title) {
+    g_autofree char *low_t = g_utf8_casefold (item->title, -1);
+    g_autofree char *low_q = g_utf8_casefold (text, -1);
+    if (strstr (low_t, low_q))
+      return TRUE;
+  }
+  /* Ancestors of a matching chapter stay visible so the match is
+   * reachable inside the tree. */
+  if (item->children) {
+    guint n = g_list_model_get_n_items (G_LIST_MODEL (item->children));
+    for (guint i = 0; i < n; i++) {
+      FwTocItem *child = FW_TOC_ITEM (
+        g_list_model_get_item (G_LIST_MODEL (item->children), i));
+      gboolean hit = item_subtree_matches (child, text);
+      g_object_unref (child);
+      if (hit)
+        return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/* Deep-copy one source item (and its matching descendants) into the
+ * visible store. Children of a matched chapter are all kept (they live
+ * under a matched heading); chapters that only match through a
+ * descendant are kept as bare parents with their matching children. */
+static void
+append_matching_item (GListStore *dest, FwTocItem *src, const char *text)
+{
+  FwTocItem *copy = FW_TOC_ITEM (g_object_new (FW_TYPE_TOC_ITEM, NULL));
+  copy->title = g_strdup (src->title);
+  copy->page  = src->page;
+
+  gboolean self_match = FALSE;
+  if (text && *text && src->title && *src->title) {
+    g_autofree char *low_t = g_utf8_casefold (src->title, -1);
+    g_autofree char *low_q = g_utf8_casefold (text, -1);
+    self_match = strstr (low_t, low_q) != NULL;
+  }
+  gboolean any_child = FALSE;
+  if (src->children) {
+    guint n = g_list_model_get_n_items (G_LIST_MODEL (src->children));
+    for (guint i = 0; i < n; i++) {
+      FwTocItem *child = FW_TOC_ITEM (
+        g_list_model_get_item (G_LIST_MODEL (src->children), i));
+      if (item_subtree_matches (child, text)) {
+        if (!copy->children)
+          copy->children = g_list_store_new (FW_TYPE_TOC_ITEM);
+        append_matching_item (copy->children, child, text);
+        any_child = TRUE;
+      }
+      g_object_unref (child);
+    }
+  }
+  /* Keep: no filter, the item itself matched, or it leads to a match. */
+  if (!text || !*text || self_match || any_child)
+    g_list_store_append (dest, copy);
+  g_object_unref (copy);
+}
+
+static void
+sidebar_apply_filter (FwSidebar *self)
+{
+  const char *text =
+    gtk_editable_get_text (GTK_EDITABLE (self->filter_entry));
+
+  g_list_store_remove_all (self->root_store);
+  guint n = g_list_model_get_n_items (G_LIST_MODEL (self->source_store));
+  for (guint i = 0; i < n; i++) {
+    FwTocItem *src = FW_TOC_ITEM (
+      g_list_model_get_item (G_LIST_MODEL (self->source_store), i));
+    append_matching_item (self->root_store, src, text);
+    g_object_unref (src);
+  }
+
+  /* Filtering hides collapsed rows, so matching chapters stay visible
+     by expanding every expandable row while a filter is active (rows
+     materialize lazily, so expand in passes until stable). */
+  if (text && *text) {
+    for (int pass = 0; pass < 12; pass++) {
+      gboolean expanded_any = FALSE;
+      guint rows = g_list_model_get_n_items (G_LIST_MODEL (self->tree_model));
+      for (guint i = 0; i < rows; i++) {
+        GtkTreeListRow *row = g_list_model_get_item (
+          G_LIST_MODEL (self->tree_model), i);
+        if (gtk_tree_list_row_is_expandable (row) &&
+            !gtk_tree_list_row_get_expanded (row)) {
+          gtk_tree_list_row_set_expanded (row, TRUE);
+          expanded_any = TRUE;
+        }
+        g_object_unref (row);
+      }
+      if (!expanded_any)
+        break;
+    }
+  }
+
+  /* Restore the current-page highlight against the rebuilt tree. */
+  if (self->highlighted_page >= 0)
+    fw_sidebar_set_current_page (self, self->highlighted_page);
+}
+
+static void
+on_sidebar_filter_changed (GtkSearchEntry *entry G_GNUC_UNUSED,
+                           gpointer        user_data)
+{
+  sidebar_apply_filter (FW_SIDEBAR (user_data));
+}
+
+/* Enter jumps to the top matching chapter (the first visible row in
+ * display order whose subtree matches). */
+static void
+on_sidebar_filter_activate (GtkSearchEntry *entry G_GNUC_UNUSED,
+                            gpointer        user_data)
+{
+  FwSidebar *self = FW_SIDEBAR (user_data);
+  const char *text =
+    gtk_editable_get_text (GTK_EDITABLE (self->filter_entry));
+  guint n = g_list_model_get_n_items (G_LIST_MODEL (self->tree_model));
+  for (guint i = 0; i < n; i++) {
+    GtkTreeListRow *row = g_list_model_get_item (
+      G_LIST_MODEL (self->tree_model), i);
+    FwTocItem *it = FW_TOC_ITEM (gtk_tree_list_row_get_item (row));
+    gboolean hit = it && item_subtree_matches (it, text);
+    int page = it ? it->page : -1;
+    g_clear_object (&it);
+    g_object_unref (row);
+    if (hit && page >= 0) {
+      g_signal_emit (self, signals[SIGNAL_PAGE_REQUESTED], 0, page);
+      return;
+    }
+  }
+}
+
+static gboolean
+on_sidebar_filter_stop (GtkSearchEntry *entry G_GNUC_UNUSED,
+                        gpointer        user_data)
+{
+  FwSidebar *self = FW_SIDEBAR (user_data);
+  gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
+  sidebar_apply_filter (self);
+  return FALSE;   /* let the event keep propagating */
+}
+
 void
 fw_sidebar_set_toc (FwSidebar *self, const FwTocNode *toc)
 {
@@ -185,18 +347,24 @@ fw_sidebar_set_toc (FwSidebar *self, const FwTocNode *toc)
 
   self->highlighted_page = -1;
 
+  gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
+  g_list_store_remove_all (self->source_store);
+
   if (!toc) {
     g_list_store_remove_all (self->root_store);
-    gtk_widget_set_visible (GTK_WIDGET (self->scroll),     FALSE);
+    gtk_widget_set_visible (GTK_WIDGET (self->content),     FALSE);
     gtk_widget_set_visible (GTK_WIDGET (self->placeholder), TRUE);
     return;
   }
 
-  g_list_store_remove_all (self->root_store);
-  populate_store (self->root_store, toc);
+  populate_store (self->source_store, toc);
+  sidebar_apply_filter (self);
 
-  gtk_widget_set_visible (GTK_WIDGET (self->scroll),     TRUE);
-  gtk_widget_set_visible (GTK_WIDGET (self->placeholder), FALSE);
+  /* The filter entry is the point of the feature: show it whenever a
+     TOC exists; documents without one keep the clean placeholder. */
+  gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), TRUE);
+  gtk_widget_set_visible (GTK_WIDGET (self->content),      TRUE);
+  gtk_widget_set_visible (GTK_WIDGET (self->placeholder),  FALSE);
 }
 
 /* Recursive walker over the underlying FwTocItem tree (not the flat
@@ -299,10 +467,8 @@ fw_sidebar_set_current_page (FwSidebar *self, int current_page)
       G_LIST_MODEL (self->tree_model), i);
     FwTocItem *it = FW_TOC_ITEM (gtk_tree_list_row_get_item (row));
     if (it == target) {
-      self->suppress_select_signal = TRUE;
       gtk_single_selection_set_selected (self->selection, i);
       gtk_list_view_scroll_to (self->list_view, i, GTK_LIST_SCROLL_NONE, NULL);
-      self->suppress_select_signal = FALSE;
       g_object_unref (it);
       g_object_unref (row);
       break;
@@ -320,8 +486,8 @@ static void
 fw_sidebar_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
 {
   FwSidebar *self = FW_SIDEBAR (widget);
-  if (gtk_widget_get_visible (GTK_WIDGET (self->scroll)))
-    gtk_widget_snapshot_child (widget, GTK_WIDGET (self->scroll), snapshot);
+  if (gtk_widget_get_visible (GTK_WIDGET (self->content)))
+    gtk_widget_snapshot_child (widget, GTK_WIDGET (self->content), snapshot);
   else
     gtk_widget_snapshot_child (widget, GTK_WIDGET (self->placeholder), snapshot);
 }
@@ -332,8 +498,8 @@ fw_sidebar_measure (GtkWidget *widget, GtkOrientation orientation,
                     int *minimum_baseline, int *natural_baseline)
 {
   FwSidebar *self = FW_SIDEBAR (widget);
-  GtkWidget *child = gtk_widget_get_visible (GTK_WIDGET (self->scroll))
-    ? GTK_WIDGET (self->scroll)
+  GtkWidget *child = gtk_widget_get_visible (GTK_WIDGET (self->content))
+    ? GTK_WIDGET (self->content)
     : GTK_WIDGET (self->placeholder);
   gtk_widget_measure (child, orientation, for_size,
                       minimum, natural, minimum_baseline, natural_baseline);
@@ -345,8 +511,8 @@ fw_sidebar_size_allocate (GtkWidget *widget, int width, int height,
 {
   FwSidebar *self = FW_SIDEBAR (widget);
   GtkAllocation alloc = { 0, 0, width, height };
-  if (gtk_widget_get_visible (GTK_WIDGET (self->scroll)))
-    gtk_widget_size_allocate (GTK_WIDGET (self->scroll), &alloc, baseline);
+  if (gtk_widget_get_visible (GTK_WIDGET (self->content)))
+    gtk_widget_size_allocate (GTK_WIDGET (self->content), &alloc, baseline);
   if (gtk_widget_get_visible (GTK_WIDGET (self->placeholder)))
     gtk_widget_size_allocate (GTK_WIDGET (self->placeholder), &alloc, baseline);
 }
@@ -355,8 +521,9 @@ static void
 fw_sidebar_dispose (GObject *object)
 {
   FwSidebar *self = FW_SIDEBAR (object);
-  g_clear_pointer ((GtkWidget **) &self->scroll,      gtk_widget_unparent);
+  g_clear_pointer ((GtkWidget **) &self->content,     gtk_widget_unparent);
   g_clear_pointer ((GtkWidget **) &self->placeholder, gtk_widget_unparent);
+  g_clear_object (&self->source_store);
   g_clear_object (&self->tree_model);
   g_clear_object (&self->root_store);
   G_OBJECT_CLASS (fw_sidebar_parent_class)->dispose (object);
@@ -393,6 +560,7 @@ fw_sidebar_init (FwSidebar *self)
     FALSE,                       /* passthrough */
     FALSE,                       /* autoexpand */
     create_child_model, self, NULL);
+  self->source_store = g_list_store_new (FW_TYPE_TOC_ITEM);
   self->selection = gtk_single_selection_new (
     G_LIST_MODEL (g_object_ref (self->tree_model)));
   gtk_single_selection_set_can_unselect (self->selection, TRUE);
@@ -403,6 +571,9 @@ fw_sidebar_init (FwSidebar *self)
   g_signal_connect (factory, "setup", G_CALLBACK (factory_setup), self);
   g_signal_connect (factory, "bind",  G_CALLBACK (factory_bind),  self);
 
+  /* gtk_list_view_new takes ownership of the selection reference it
+     is handed (constructor transfer; it adds no ref of its own), so
+     the selection is not cleared in dispose. */
   self->list_view = GTK_LIST_VIEW (gtk_list_view_new (
     GTK_SELECTION_MODEL (self->selection), factory));
   gtk_list_view_set_show_separators (self->list_view, FALSE);
@@ -412,8 +583,29 @@ fw_sidebar_init (FwSidebar *self)
 
   self->scroll = GTK_SCROLLED_WINDOW (gtk_scrolled_window_new ());
   gtk_scrolled_window_set_child (self->scroll, GTK_WIDGET (self->list_view));
-  gtk_widget_set_parent (GTK_WIDGET (self->scroll), GTK_WIDGET (self));
-  gtk_widget_set_visible (GTK_WIDGET (self->scroll), FALSE);
+
+  self->filter_bar = GTK_SEARCH_BAR (gtk_search_bar_new ());
+  gtk_search_bar_set_key_capture_widget (self->filter_bar,
+                                         GTK_WIDGET (self));
+  self->filter_entry = GTK_SEARCH_ENTRY (gtk_search_entry_new ());
+  gtk_search_bar_set_child (self->filter_bar,
+                            GTK_WIDGET (self->filter_entry));
+  gtk_search_entry_set_placeholder_text (self->filter_entry,
+                                         "Filter contents…");
+  gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), FALSE);
+  g_signal_connect (self->filter_entry, "search-changed",
+                    G_CALLBACK (on_sidebar_filter_changed), self);
+  g_signal_connect (self->filter_entry, "activate",
+                    G_CALLBACK (on_sidebar_filter_activate), self);
+  g_signal_connect (self->filter_entry, "stop-search",
+                    G_CALLBACK (on_sidebar_filter_stop), self);
+
+  self->content = GTK_BOX (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+  gtk_box_append (self->content, GTK_WIDGET (self->filter_bar));
+  gtk_box_append (self->content, GTK_WIDGET (self->scroll));
+  gtk_widget_set_vexpand (GTK_WIDGET (self->content), TRUE);
+  gtk_widget_set_parent (GTK_WIDGET (self->content), GTK_WIDGET (self));
+  gtk_widget_set_visible (GTK_WIDGET (self->content), FALSE);
 
   self->placeholder = GTK_LABEL (gtk_label_new ("No table of contents"));
   gtk_widget_add_css_class (GTK_WIDGET (self->placeholder), "dim-label");
