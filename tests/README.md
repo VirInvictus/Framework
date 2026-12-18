@@ -53,10 +53,11 @@ Registered tests: `stress-scrub`, `stress-zoom-storm`,
 `stress-reflow`, `regress-phase20` (pins the Phase 20 fixes: CBR
 cancel-generation semantics, the search-indicator clear, and the
 ComicInfo paths, against synthetic comic archives. It also covers search
-cancellation, comic probe cancellation, and the v1.0.7 byte-cap slot
-trim under a 2 MB cap on a hand-written 600x600 PNG comic. The redraw,
-sidebar teardown, and byte-cap checks need a GTK display and are
-skipped without one),
+cancellation, comic probe cancellation, the v1.0.7 byte-cap slot trim
+under a 2 MB cap on a hand-written 600x600 PNG comic, and the v1.0.8
+fw-state corrupt-entry guards. The redraw, sidebar teardown, and
+byte-cap checks need a GTK display and are skipped without one; the
+state checks isolate XDG_DATA_HOME and run everywhere),
 `regress-final-audit` (pins the 2026-09-13 final-audit fixes and their
 tracker follow-up: the PDF metadata clamp, the DjVu lock discipline,
 the MOBI INDX zero-length guard, and the MOBI INDX fixed-count guard

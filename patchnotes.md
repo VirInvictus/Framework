@@ -2,6 +2,14 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.8 (2026-12-18): Fix scroll damping, layout geometry, and state restore
+
+### Fixed
+
+* **Wheel and kinetic scrolling belong to the widget under the pointer again.** The window-level capture-phase scroll handler consumed every vertical wheel event on fixed-layout documents, so scrolling over the floating TOC sidebar scrolled the document behind it, and the kinetic-scrolling setting never reached the native GtkScrolledWindow path. The obsolete per-event damping is gone: the velocity-driven cache paces rendering through priority dispatch and render aborts, not input caps. The window now handles only Ctrl+Scroll zoom, and the controller is scoped to the document viewport, so wheel events over the sidebar and popovers reach the widgets that own them (#16).
+* **Crop margins and facing pages keep overlays and coordinates aligned.** With Crop Margins (F6) active, search-hit and selection overlays shift by the crop origin and clip to the cropped page rect so they sit on the rendered text, and link clicks and drag-selection map back through the same offset; switching documents recomputes crop fractions instead of carrying the previous document's. With Facing Pages (F10), the loupe, the zoom pan anchor, and horizontal search-hit reveal resolve page X through one shared pair-aware helper (manga ordering included), the zoom anchor restores through the matching pair-aware inverse, and the loupe honors invert colors. A 0-page document or a cleared view zeroes the layout geometry instead of leaking the previous document's page sizes and canvas extents (#17).
+* **State handling survives failed opens and corrupt files.** Closing the active document detaches the view, search, and both TOC sidebars, so an unreadable or unsupported file drops the window to the empty page with a clean title instead of leaving the old document's view alive behind the error dialog; auto-reload only toasts "Document updated" when something actually reopened. The saved zoom mode (fit-width, fit-page, manual) round-trips across close and reopen, so fit tracking follows window resizes again instead of silently stopping; the close-request save no longer repeats itself in dispose; and a corrupt non-object entry in state.json (null, string, array, number) is treated as absent by load and pruned quietly instead of cascading json-glib criticals. Pinned by `/phase20/state-corrupt-entries`, which runs with criticals promoted to fatal on an isolated XDG_DATA_HOME (#18).
+
 ## v1.0.7 (2026-12-18): Enforce the byte cap on in-priority cached pages
 
 ### Fixed

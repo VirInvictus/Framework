@@ -17,6 +17,7 @@
 #include "fw-comicinfo.h"
 #include "fw-search.h"
 #include "fw-cache.h"
+#include "fw-state.h"
 #include "fw-reflow-sidebar.h"
 #include "fw-sidebar.h"
 
@@ -24,9 +25,14 @@
 #include <glib/gstdio.h>
 #include <archive.h>
 #include <archive_entry.h>
+#include <json-glib/json-glib.h>
 #include <string.h>
 
 static gboolean have_display;
+/* Tmp $XDG_DATA_HOME for the fw-state tests; set in main() before GTK
+ * resolves the dir (GLib caches it at first use) and removed at
+ * teardown. Keeps the host's real state.json out of the suite. */
+static char *state_isolation_dir;
 
 /* 2x2 red PNG (valid image for MuPDF's decoder, 76 bytes). */
 static const guint8 RED_PNG[] = {
@@ -575,6 +581,95 @@ test_cache_bytes_cap_trims_prev_slots (const char *dir)
   g_unsetenv ("FW_CACHE_BYTES_CAP_MB");
 }
 
+/* ── fw-state corrupt-entry guards (#18 pin) ──────────────────────── *
+ *
+ * A non-object entry in state.json (null / string / array / number)
+ * used to feed json_object_get_object_member's criticals straight into
+ * cascading NULL reads — aborting under G_DEBUG=fatal-criticals. Load
+ * and prune must treat such entries as absent/invalid without emitting
+ * a single critical: this test promotes criticals to fatal, so one
+ * slip anywhere in the state layer kills the suite. Isolates
+ * XDG_DATA_HOME at a tmp dir so the host's real state file is never
+ * touched. */
+
+static void
+test_state_corrupt_entries (void)
+{
+  /* Promote criticals to abort for this whole run: the invariant under
+   * test is "no criticals", and this makes any violation loud. */
+  g_log_set_always_fatal (G_LOG_LEVEL_CRITICAL);
+
+  /* $XDG_DATA_HOME is isolated in main() before GTK resolves it (GLib
+   * caches the dir at first use, so a test-time setenv is too late).
+   * Verify the isolation actually took before writing anything. */
+  g_assert_true (g_str_has_prefix (g_get_user_data_dir (),
+                                   state_isolation_dir));
+
+  g_autofree char *state_dir =
+    g_build_filename (g_get_user_data_dir (), "framework", NULL);
+  g_mkdir_with_parents (state_dir, 0755);
+  g_autofree char *state_path =
+    g_build_filename (state_dir, "state.json", NULL);
+  g_autoptr (GError) error = NULL;
+
+  g_autoptr (GDateTime) now = g_date_time_new_now_utc ();
+  g_autofree char *ts = g_date_time_format_iso8601 (now);
+  g_autofree char *corrupt = g_strdup_printf (
+    "{\n"
+    "  \"/tmp/null-entry.pdf\": null,\n"
+    "  \"/tmp/string-entry.pdf\": \"hello\",\n"
+    "  \"/tmp/array-entry.pdf\": [1, 2, 3],\n"
+    "  \"/tmp/number-entry.pdf\": 42,\n"
+    "  \"/tmp/valid.pdf\": {\n"
+    "    \"page\": 3,\n"
+    "    \"scroll_position\": 0.5,\n"
+    "    \"zoom_level\": 1.25,\n"
+    "    \"zoom_mode\": \"fit-page\",\n"
+    "    \"view_mode\": \"continuous\",\n"
+    "    \"rotation\": 90,\n"
+    "    \"last_opened\": \"%s\"\n"
+    "  }\n"
+    "}\n", ts);
+  g_assert_true (g_file_set_contents (state_path, corrupt, -1, NULL));
+
+  /* Load: corrupt entries read as absent; the valid entry round-trips
+   * (zoom_mode included — the field v1.0.8 starts honoring). */
+  const char *corrupt_keys[] = {
+    "/tmp/null-entry.pdf", "/tmp/string-entry.pdf",
+    "/tmp/array-entry.pdf", "/tmp/number-entry.pdf",
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (corrupt_keys); i++)
+    g_assert_null (fw_state_load (corrupt_keys[i]));
+  FwDocumentState *valid = fw_state_load ("/tmp/valid.pdf");
+  g_assert_nonnull (valid);
+  g_assert_cmpint (valid->page, ==, 3);
+  g_assert_cmpfloat (valid->zoom_level, >=, 1.24);
+  g_assert_cmpfloat (valid->zoom_level, <=, 1.26);
+  g_assert_cmpstr (valid->zoom_mode, ==, "fit-page");
+  g_assert_cmpint (valid->rotation, ==, 90);
+  fw_document_state_free (valid);
+
+  /* Prune: the four corrupt entries are invalid (no readable
+   * timestamp) and must be dropped quietly; the fresh valid entry
+   * stays. */
+  fw_state_prune ();
+
+  g_assert_true (g_file_test (state_path, G_FILE_TEST_EXISTS));
+  g_autoptr (JsonParser) parser = json_parser_new ();
+  g_assert_true (json_parser_load_from_file (parser, state_path, &error));
+  g_assert_no_error (error);
+  JsonNode *root_node = json_parser_get_root (parser);
+  g_assert_nonnull (root_node);
+  g_assert_true (JSON_NODE_HOLDS_OBJECT (root_node));
+  JsonObject *root = json_node_get_object (root_node);
+  g_assert_nonnull (root);
+  g_assert_false (json_object_has_member (root, "/tmp/null-entry.pdf"));
+  g_assert_false (json_object_has_member (root, "/tmp/string-entry.pdf"));
+  g_assert_false (json_object_has_member (root, "/tmp/array-entry.pdf"));
+  g_assert_false (json_object_has_member (root, "/tmp/number-entry.pdf"));
+  g_assert_true (json_object_has_member (root, "/tmp/valid.pdf"));
+}
+
 static void
 test_sidebar_models_released (void)
 {
@@ -633,6 +728,19 @@ teardown (void)
     g_free (path);
   }
   g_rmdir (fixture.dir);
+
+  /* The isolated state root: state.json + the framework/ dir inside. */
+  if (state_isolation_dir) {
+    char *sj = g_build_filename (state_isolation_dir, "framework",
+                                 "state.json", NULL);
+    g_remove (sj);
+    g_free (sj);
+    char *sd = g_build_filename (state_isolation_dir, "framework", NULL);
+    g_rmdir (sd);
+    g_free (sd);
+    g_rmdir (state_isolation_dir);
+    g_clear_pointer (&state_isolation_dir, g_free);
+  }
 }
 
 static void
@@ -660,6 +768,12 @@ int
 main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
+
+  /* Isolate $XDG_DATA_HOME before anything resolves it. */
+  state_isolation_dir = g_dir_make_tmp ("fw-regress-state-XXXXXX", NULL);
+  g_assert_nonnull (state_isolation_dir);
+  g_setenv ("XDG_DATA_HOME", state_isolation_dir, TRUE);
+
   have_display = gtk_init_check ();
   setup ();
   g_test_add_func ("/phase20/comicinfo", test_comicinfo_wrap);
@@ -671,6 +785,8 @@ main (int argc, char **argv)
   g_test_add_func ("/phase20/cache-redraw-lifetime", test_cache_redraw_wrap);
   g_test_add_func ("/phase20/cache-bytes-cap-trims-prev-slots",
                    test_cache_bytes_cap_wrap);
+  g_test_add_func ("/phase20/state-corrupt-entries",
+                   test_state_corrupt_entries);
   g_test_add_func ("/phase20/sidebar-models-released", test_sidebar_models_released);
   int status = g_test_run ();
   teardown ();

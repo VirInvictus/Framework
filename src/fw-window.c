@@ -103,6 +103,9 @@ struct _FwWindow {
    * explicit zoom in set_zoom; whichever is set drives the live
    * recompute when the viewport is resized (Phase 18, tiling WMs). */
   gboolean              fit_page_active;
+  /* Set by the close-request save so dispose skips the duplicate
+   * write of the same state; reset when a new document opens. */
+  gboolean              state_saved;
   /* Live fit recompute on resize. resize_recompute_id debounces a
    * resize storm (constant under a tiling WM) into one recompute after
    * motion settles; last_fit_vw/vh are the viewport dims at the last
@@ -1470,12 +1473,6 @@ static void act_about (GSimpleAction *a, GVariant *p, gpointer d)
 /* ── Arrow key scrolling & Ctrl+Scroll zoom ─────────────────────── */
 
 #define SCROLL_STEP        50.0
-/* Hard cap on single-event scroll distance. Without this, a fast wheel flick
- * (high delta) or amplified trackpad event can blow past multiple pages in
- * one frame — faster than the cache can render, producing the "stuck in
- * pre-cache" gray flashes. Capping at ~1.5 lines of text keeps scroll
- * velocity bounded so the cache can keep up. */
-#define SCROLL_MAX_STEP    120.0
 
 static gboolean
 on_scroll (GtkEventControllerScroll *controller,
@@ -1494,6 +1491,14 @@ on_scroll (GtkEventControllerScroll *controller,
   if (self->reflow_doc)
     return FALSE;
 
+  /* Ctrl+Scroll zooms; every non-Ctrl scroll event falls through so
+   * GtkScrolledWindow's native wheel/trackpad/kinetic path drives the
+   * document (and the floating TOC sidebar scrolls itself). The
+   * per-event damping that used to live here predates the
+   * velocity-driven cache: it consumed capture-phase events before the
+   * sidebar ever saw them, scrolled the document instead of the TOC,
+   * and silently defeated the kinetic-scrolling setting. The cache
+   * keeps up via priority dispatch and render aborts, not input caps. */
   GdkModifierType state = gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (controller));
   if ((state & GDK_CONTROL_MASK) != 0) {
     if (dy < 0) {
@@ -1506,19 +1511,7 @@ on_scroll (GtkEventControllerScroll *controller,
     return TRUE;
   }
 
-  /* Scroll damping: consume the event and apply a capped step. Bypasses
-   * GTK's kinetic scrolling (which can amplify wheel events unpredictably)
-   * and enforces a maximum per-event movement so the cache can keep up. */
-  GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (self->scroll);
-  if (!vadj)
-    return FALSE;
-
-  double step = dy * SCROLL_STEP;
-  if (step > SCROLL_MAX_STEP) step = SCROLL_MAX_STEP;
-  if (step < -SCROLL_MAX_STEP) step = -SCROLL_MAX_STEP;
-
-  gtk_adjustment_set_value (vadj, gtk_adjustment_get_value (vadj) + step);
-  return TRUE;
+  return FALSE;
 }
 
 static gboolean
@@ -1646,7 +1639,10 @@ static gboolean
 on_close_request (GtkWindow *window, gpointer user_data)
 {
   (void) user_data;
-  fw_window_save_state (FW_WINDOW (window));
+  FwWindow *self = FW_WINDOW (window);
+  fw_window_save_state (self);
+  /* dispose would save the same state again; skip that second write. */
+  self->state_saved = TRUE;
   return FALSE;  /* allow the window to close */
 }
 
@@ -2141,12 +2137,17 @@ fw_window_constructed (GObject *object)
                     G_CALLBACK (on_key_pressed), self);
   gtk_widget_add_controller (GTK_WIDGET (self), key_ctl);
 
+  /* Ctrl+Scroll zoom, scoped to the document viewport: wheel events
+   * over the floating TOC sidebar or popovers must not zoom the
+   * document behind them. Captured here so a Ctrl-scroll consumes the
+   * event before the scrolled window moves; non-Ctrl events return
+   * FALSE and reach the native scroll path. */
   GtkEventController *scroll_ctl =
     gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
   gtk_event_controller_set_propagation_phase (scroll_ctl, GTK_PHASE_CAPTURE);
   g_signal_connect (scroll_ctl, "scroll",
                     G_CALLBACK (on_scroll), self);
-  gtk_widget_add_controller (GTK_WIDGET (self), scroll_ctl);
+  gtk_widget_add_controller (GTK_WIDGET (self->scroll), scroll_ctl);
 
   /* Make view focusable and give it initial focus so arrow keys
    * don't land in the header bar entries. */
@@ -2366,7 +2367,11 @@ reload_document_idle (gpointer user_data)
   g_autofree char *path = g_strdup (self->file_path);
   FW_TRACE_WINDOW ("auto-reload: '%s'", path);
   fw_window_open_file (self, path);
-  fw_window_show_toast (self, "Document updated");
+  /* Only celebrate when something actually opened: a reload of a file
+   * that no longer parses drops the window to the empty page, and
+   * "Document updated" over an error dialog was a lie. */
+  if (self->document || self->reflow_doc)
+    fw_window_show_toast (self, "Document updated");
   return G_SOURCE_REMOVE;
 }
 
@@ -2449,7 +2454,18 @@ fw_window_close_active_document (FwWindow *self)
   if (self->document)
     g_signal_handlers_disconnect_by_data (self->document, self);
   g_clear_object (&self->document);
+
+  /* Detach the view and the UI state that points at the old document,
+   * so a failed open (or plain close) can't leave the old document's
+   * surfaces, search binding, or TOCs alive behind the dialog. */
+  if (self->view)
+    fw_view_set_document (self->view, NULL, NULL);
   fw_search_set_document (self->search, NULL);
+  if (self->search_entry)
+    gtk_editable_set_text (GTK_EDITABLE (self->search_entry), "");
+  update_search_count_label (self);
+  fw_sidebar_set_toc (self->sidebar, NULL);
+  fw_reflow_sidebar_set_toc (self->reflow_sidebar, NULL);
 
   if (self->webview && self->reflow_via_webview) {
     /* Clear the WebView's content and drop the image/resource-table
@@ -2680,6 +2696,7 @@ fw_window_open_file (FwWindow *self, const char *path)
 
   /* Save state of previous document before switching */
   fw_window_save_state (self);
+  self->state_saved = FALSE;   /* the next document's state is unsaved */
 
   /* New document → clear navigation history */
   if (self->nav_back)    g_array_set_size (self->nav_back, 0);
@@ -2709,6 +2726,37 @@ fw_window_open_file (FwWindow *self, const char *path)
   self->document = fw_document_new_for_path (path, &error);
 
   if (!self->document) {
+    /* close_active_document already detached the old document, so the
+     * window must follow it to the empty page: leaving the "document"
+     * stack child visible would keep painting a view with no document
+     * behind the error dialog. */
+    if (self->content_stack)
+      gtk_stack_set_visible_child_name (self->content_stack, "empty");
+    gtk_label_set_text (self->title_label, "Framework");
+    gtk_widget_set_tooltip_text (GTK_WIDGET (self->title_label), NULL);
+    if (self->page_entry)
+      gtk_widget_set_visible (GTK_WIDGET (self->page_entry), FALSE);
+    if (self->zoom_entry) {
+      gtk_widget_set_visible (GTK_WIDGET (self->zoom_entry),      FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->zoom_in_button),  FALSE);
+      gtk_widget_set_visible (GTK_WIDGET (self->zoom_out_button), FALSE);
+    }
+    /* Reflow chrome must reset too: the closed document may have been
+     * an EPUB (auto-reload of a file that stopped parsing is exactly
+     * this path), and a stale "N%" label and turn-page arrows would
+     * otherwise sit over the empty page. */
+    if (self->reflow_page_label)
+      gtk_widget_set_visible (GTK_WIDGET (self->reflow_page_label), FALSE);
+    if (self->prev_page_button) {
+      gtk_button_set_icon_name (self->prev_page_button, "go-up-symbolic");
+      gtk_widget_set_tooltip_text (GTK_WIDGET (self->prev_page_button),
+                                   "Previous page (Page Up)");
+    }
+    if (self->next_page_button) {
+      gtk_button_set_icon_name (self->next_page_button, "go-down-symbolic");
+      gtk_widget_set_tooltip_text (GTK_WIDGET (self->next_page_button),
+                                   "Next page (Page Down)");
+    }
     GtkAlertDialog *dlg = gtk_alert_dialog_new ("%s", "Cannot Open Document");
     gtk_alert_dialog_set_detail (dlg, error->message);
     gtk_alert_dialog_show (dlg, GTK_WINDOW (self));
@@ -2790,6 +2838,16 @@ fw_window_open_file (FwWindow *self, const char *path)
   if (saved) {
     self->rotation = saved->rotation;
     set_zoom (self, saved->zoom_level);
+    /* Resume fit tracking from the persisted mode so fit-width /
+     * fit-page keep following window resizes after a reopen. Older
+     * state entries always say "fit-width" (the old hardcoded save),
+     * which restores exactly the behavior those saves were written
+     * under; "webview" entries reaching the fixed-layout path leave
+     * manual zoom. */
+    if (g_strcmp0 (saved->zoom_mode, "fit-width") == 0)
+      self->fit_width_active = TRUE;
+    else if (g_strcmp0 (saved->zoom_mode, "fit-page") == 0)
+      self->fit_page_active = TRUE;
     self->current_page = saved->page;
   } else {
     set_zoom (self, 1.0);
@@ -2867,7 +2925,12 @@ fw_window_save_state (FwWindow *self)
     .page            = page,
     .scroll_position = scroll_frac,
     .zoom_level      = self->zoom,
-    .zoom_mode       = (char *) "fit-width",
+    /* Persist the real mode so a reopen can resume fit-width /
+     * fit-page resize tracking (this used to hardcode "fit-width",
+     * silently ending that tracking for manual-zoom readers). */
+    .zoom_mode       = self->fit_page_active  ? (char *) "fit-page"
+                     : self->fit_width_active ? (char *) "fit-width"
+                                              : (char *) "manual",
     .view_mode       = (char *) "continuous",
     .rotation        = self->rotation,
     .reflow_block    = -1,
@@ -2881,7 +2944,8 @@ fw_window_dispose (GObject *object)
 {
   FwWindow *self = FW_WINDOW (object);
 
-  fw_window_save_state (self);
+  if (!self->state_saved)
+    fw_window_save_state (self);
   fw_window_stop_monitor (self);
 
   if (self->toast_hide_id) {
