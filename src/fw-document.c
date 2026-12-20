@@ -4,6 +4,7 @@
  */
 
 #include "fw-document.h"
+#include "fw-format.h"
 #include "fw-document-pdf.h"
 #include "fw-document-djvu.h"
 #include "fw-document-cbr.h"
@@ -338,40 +339,45 @@ fw_document_new_for_path (const char *path, GError **error)
   FwDocument *doc = NULL;
   const char *backend_label;
 
-  /* MuPDF dispatches PDF, CBZ/CB7/CBT, EPUB, FB2, MOBI, XPS via
-   * fz_register_document_handlers + fz_open_document. The PDF backend's
-   * open() path is format-agnostic — anything MuPDF recognizes opens here.
-   * MuPDF gives ZIP/7z/tar comics fast random page access; only RAR
-   * (no central directory) needs the sequential libarchive backend. DjVu
-   * remains separate because DjVuLibre is its own library. */
-  if (g_ascii_strcasecmp (dot, ".pdf") == 0) {
+  /* One format table (fw-format.h) classifies the suffix; this switch
+   * reads the fixed-layout column. MuPDF dispatches PDF, CBZ/CB7/CBT,
+   * EPUB, FB2, MOBI, XPS via fz_register_document_handlers +
+   * fz_open_document — the PDF backend's open() path is format-agnostic,
+   * anything MuPDF recognizes opens here. MuPDF gives ZIP/7z/tar comics
+   * fast random page access; only RAR (no central directory) needs the
+   * sequential libarchive backend. DjVu remains separate because
+   * DjVuLibre is its own library. FB2.ZIP, TXT, and Markdown have no
+   * fixed-layout branch: the unsupported-extension error below is their
+   * documented behavior when the reflow pipeline is bypassed. */
+  switch (fw_format_classify (path)
+            ? fw_format_classify (path)->fixed
+            : FW_FIXED_NONE) {
+  case FW_FIXED_MUPDF_PDF:
     doc = FW_DOCUMENT (fw_document_pdf_new ());
     backend_label = "PDF (MuPDF)";
-  } else if (g_ascii_strcasecmp (dot, ".cbz") == 0 ||
-             g_ascii_strcasecmp (dot, ".cb7") == 0 ||
-             g_ascii_strcasecmp (dot, ".cbt") == 0) {
+    break;
+  case FW_FIXED_MUPDF_COMIC:
     doc = FW_DOCUMENT (fw_document_pdf_new ());
     backend_label = "Comic (MuPDF)";
-  } else if (g_ascii_strcasecmp (dot, ".cbr") == 0) {
-    doc = FW_DOCUMENT (fw_document_cbr_new ());
-    backend_label = "Comic-RAR (libarchive)";
-  } else if (g_ascii_strcasecmp (dot, ".xps") == 0 ||
-             g_ascii_strcasecmp (dot, ".oxps") == 0) {
+    break;
+  case FW_FIXED_MUPDF_XPS:
     doc = FW_DOCUMENT (fw_document_pdf_new ());
     backend_label = "XPS (MuPDF)";
-  } else if (g_ascii_strcasecmp (dot, ".epub") == 0 ||
-             g_ascii_strcasecmp (dot, ".fb2") == 0 ||
-             g_ascii_strcasecmp (dot, ".mobi") == 0 ||
-             g_ascii_strcasecmp (dot, ".azw") == 0 ||
-             g_ascii_strcasecmp (dot, ".azw3") == 0 ||
-             g_ascii_strcasecmp (dot, ".prc") == 0) {
+    break;
+  case FW_FIXED_MUPDF_REFLOWABLE:
     doc = FW_DOCUMENT (fw_document_pdf_new ());
     backend_label = "Reflowable (MuPDF)";
-  } else if (g_ascii_strcasecmp (dot, ".djvu") == 0 ||
-             g_ascii_strcasecmp (dot, ".djv") == 0) {
+    break;
+  case FW_FIXED_DJVU:
     doc = FW_DOCUMENT (fw_document_djvu_new ());
     backend_label = "DjVu";
-  } else {
+    break;
+  case FW_FIXED_CBR:
+    doc = FW_DOCUMENT (fw_document_cbr_new ());
+    backend_label = "Comic-RAR (libarchive)";
+    break;
+  case FW_FIXED_NONE:
+  default:
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                  "Unsupported file type: %s", dot);
     return NULL;

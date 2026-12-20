@@ -35,7 +35,7 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | **Kernel-Level Network Deny** | On kernels with Landlock ABI 4+, TCP bind and connect are denied for the whole process tree — a malicious document cannot dial out even if it escapes its parser. |
 | **Async Search with Cached Stext** | Page-by-page scan on a worker thread, surface hits as found. A 900-page textbook warms once (~330 ms) and serves every subsequent search from cached structured text in tens of ms. |
 | **Smart Text Selection** | Double-click selects a word, triple-click selects a line. Drag selection follows reading order across line wraps with per-line highlight rectangles. |
-| **Auto-Reload** | `GFileMonitor` watches the open fixed-layout document: recompile your LaTeX or Typst doc and Framework refreshes automatically, restoring exact scroll position. (Fixed-layout formats only; the reflow/WebKit path does not re-watch yet.) |
+| **Auto-Reload** | `GFileMonitor` watches the open fixed-layout document: recompile your LaTeX or Typst doc and Framework refreshes automatically, restoring exact scroll position. A write that momentarily leaves the file unreadable does not end the watching: Framework waits quietly and reopens on the next valid write. Reload can also be run by hand from the menu (Ctrl+Shift+O) in either reading mode. Print is available where a fixed-layout document is open; reflow windows show it disabled. (The reflow/WebKit path does not auto-re-watch yet.) |
 | **Document Properties** | Per-document metadata dialog (title, author, dates, format, page count, file size) backed by a `get_metadata` interface method. |
 | **Comic Layouts** | Manga mode (RTL nav), Webtoon mode (zero-gap continuous strip), and Facing Pages (two-up with cover standalone), composable, layout-anchor-preserving, and live-toggleable from the menu or F4/F5/F10. |
 | **Reflowable formats via WebKitGTK** | EPUB, MOBI/AZW3, FB2, TXT, and Markdown render through WebKitGTK real text reflow with reading fonts (three families bundled, including two accessibility-oriented ones), light/sepia/dark themes, and a reading-settings dialog with one-tap presets. The foliate-js-derived parsers (EPUB/MOBI/AZW3/FB2) and md4c (Markdown) feed stitched HTML to the WebView. Falls back to MuPDF fixed layout if an ebook won't parse. |
@@ -83,6 +83,14 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Go to page | Ctrl+G |
 | Back (history) | Alt+Left |
 | Forward (history) | Alt+Right |
+
+### File
+
+| Action | Shortcut |
+|--------|----------|
+| Open | Ctrl+O |
+| Reload document | Ctrl+Shift+O |
+| Print | Ctrl+P |
 
 ### Zoom
 

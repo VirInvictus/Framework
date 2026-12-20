@@ -5,6 +5,7 @@
 
 #include "fw-config.h"
 #include "fw-application.h"
+#include "fw-format.h"
 #include "fw-window.h"
 #include "fw-state.h"
 #include "fw-fonts.h"
@@ -79,35 +80,12 @@ open_action (GSimpleAction *action, GVariant *parameter, gpointer user_data)
 
   GtkFileFilter *filter = gtk_file_filter_new ();
   gtk_file_filter_set_name (filter, "Supported Documents");
-  gtk_file_filter_add_mime_type (filter, "application/pdf");
-  gtk_file_filter_add_mime_type (filter, "image/vnd.djvu");
-  gtk_file_filter_add_mime_type (filter, "image/x-djvu");
-  gtk_file_filter_add_mime_type (filter, "application/vnd.comicbook+zip");
-  gtk_file_filter_add_mime_type (filter, "application/vnd.comicbook-rar");
-  gtk_file_filter_add_mime_type (filter, "application/x-cbz");
-  gtk_file_filter_add_mime_type (filter, "application/x-cbr");
-  gtk_file_filter_add_pattern (filter, "*.pdf");
-  gtk_file_filter_add_pattern (filter, "*.djvu");
-  gtk_file_filter_add_pattern (filter, "*.djv");
-  gtk_file_filter_add_pattern (filter, "*.cbz");
-  gtk_file_filter_add_pattern (filter, "*.cbr");
-  gtk_file_filter_add_pattern (filter, "*.cb7");
-  gtk_file_filter_add_pattern (filter, "*.cbt");
-  gtk_file_filter_add_pattern (filter, "*.xps");
-  gtk_file_filter_add_pattern (filter, "*.oxps");
-  gtk_file_filter_add_pattern (filter, "*.epub");
-  gtk_file_filter_add_pattern (filter, "*.fb2");
-  gtk_file_filter_add_pattern (filter, "*.fb2.zip");
-  gtk_file_filter_add_pattern (filter, "*.mobi");
-  gtk_file_filter_add_pattern (filter, "*.azw");
-  gtk_file_filter_add_pattern (filter, "*.azw3");
-  gtk_file_filter_add_pattern (filter, "*.prc");
-  gtk_file_filter_add_pattern (filter, "*.txt");
-  gtk_file_filter_add_pattern (filter, "*.md");
-  gtk_file_filter_add_pattern (filter, "*.markdown");
-  gtk_file_filter_add_mime_type (filter, "application/oxps");
-  gtk_file_filter_add_mime_type (filter, "application/vnd.ms-xpsdocument");
-  gtk_file_filter_add_mime_type (filter, "application/epub+zip");
+  /* The format table (fw-format.h) is the one list of supported
+   * suffixes and MIME associations; the chooser reads its union. */
+  for (const char *const *mime = fw_format_all_mimes (); *mime; mime++)
+    gtk_file_filter_add_mime_type (filter, *mime);
+  for (const char *const *pat = fw_format_all_patterns (); *pat; pat++)
+    gtk_file_filter_add_pattern (filter, *pat);
   gtk_file_filter_add_mime_type (filter, "application/x-fictionbook+xml");
   gtk_file_filter_add_mime_type (filter, "application/x-mobipocket-ebook");
   gtk_file_filter_add_mime_type (filter, "text/plain");
@@ -203,6 +181,7 @@ fw_application_startup (GApplication *app)
     { "win.close",           { "<Control>w", NULL } },
     { "win.copy",            { "<Control>c", NULL } },
     { "win.print",            { "<Control>p", NULL } },
+    { "win.reload",           { "<Control><Shift>o", NULL } },
     { "win.show-help-overlay",{ "<Control>question", "F1", NULL } },
   };
   for (size_t i = 0; i < G_N_ELEMENTS (shortcuts); i++)

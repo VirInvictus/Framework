@@ -38,6 +38,7 @@ framework_lib_sources = files(
   'fw-view.c',
   'fw-cache.c',
   'fw-document.c',
+  'fw-format.c',
   'fw-document-pdf.c',
   'fw-document-djvu.c',
   'fw-document-cbr.c',

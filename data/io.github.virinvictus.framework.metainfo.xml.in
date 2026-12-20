@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.0.14" date="2026-12-20">
+      <description>
+        <p>A compile that briefly leaves the file unreadable no longer kills auto-reload: the watch survives and the next valid write reopens. Format routing has one internal source, Print is honestly disabled where it cannot run, and a manual Reload action joins the menu.</p>
+      </description>
+    </release>
     <release version="1.0.13" date="2026-12-20">
       <description>
         <p>Reading state stays inside its documented 500-entry cap during a session, EPUB chapters with percent-encoded paths open again, the ebook table of contents filter is actually visible, ebook search reports an honest total, and the headless smoke test works without a display.</p>

@@ -2,6 +2,18 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.14 (2026-12-20): Give format routing one source and make window actions honest
+
+### Changed
+
+* **One format table now owns what opens what.** The reflow extension probe, the fixed-layout factory, and the file chooser each kept their own list of supported suffixes, and the sets disagreed (TXT, Markdown, and compound `fb2.zip` reached the reflow factory while the fixed-layout factory had no branch for them; chooser patterns repeated everything by hand). A single internal classifier (`src/fw-format.c`) now describes every suffix with its per-pipeline backend, and all three consumers read it: adding a format is one table row, and the case-insensitive, compound-suffix behavior of every entry point is pinned by a new stress section (#51).
+
+### Fixed
+
+* **Auto-reload survives a failed reopen.** A PDF preview reloads on recompile, but one write that left the file momentarily unreadable (an editor mid-write, a LaTeX pass in progress) cleared the watch forever, and the next valid replacement never opened. Failed auto-reloads now keep their reload target, keep watching the same path, and swap in a toast instead of stacking a modal per filesystem event; the next valid write reopens the document and restores position. User-initiated failed opens keep their existing dialog path (#47).
+* **Print is honestly disabled where it cannot run.** The menu item and Ctrl+P existed in every window while the handler only worked on fixed-layout documents, so reflow and empty windows silently swallowed the action. Print is now enabled only while a fixed-layout document is open: the menu greys it out and the accelerator is swallowed in reflow and empty windows (#45).
+* **Reload Document, by hand, in either reading mode.** A menu action (Ctrl+Shift+O) reopens the current file with reading-position restore — the direct retry alongside auto-reload, and the only reload available on the reflow path until reflow auto-reload parity lands (#50).
+
 ## v1.0.13 (2026-12-20): Make state, search labels, EPUB paths, and the smoke gate behave as documented
 
 ### Fixed

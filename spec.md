@@ -289,7 +289,8 @@ The shipped menu (reading-view toggles are checkmark items backed by GSettings a
 │   ├── Webtoon Mode             (F5, toggle)
 │   └── Facing Pages             (F10, toggle)
 ├── Render as Fixed Pages        (toggle; reflow formats only)
-├── Print...                     (Ctrl+P)
+├── Reload                       (Ctrl+Shift+O)
+├── Print...                     (Ctrl+P; disabled on reflow windows)
 ├── Save Embedded Files...       (PDF attachments)
 ├── Reading Settings...
 ├── Document Properties...
@@ -397,7 +398,8 @@ Vim-style `j`/`k` bindings were considered (Phase 18) and rejected: they cut aga
 | Action | Shortcut(s) |
 |--------|-------------|
 | Open file | Ctrl+O |
-| Print | Ctrl+P |
+| Reload document | Ctrl+Shift+O |
+| Print | Ctrl+P (fixed-layout windows only) |
 | Copy (selected text) | Ctrl+C |
 | Quit / Close window | Ctrl+Q, Ctrl+W |
 | Keyboard shortcuts | Ctrl+?, F1 |
@@ -610,6 +612,11 @@ Use GTK's native print infrastructure:
 2. In the `draw-page` signal handler, render the requested page via the document backend directly to the print context's cairo surface
 3. Set page count from document page count
 4. Support page range selection, copies, orientation; all handled by GtkPrintOperation natively
+
+Printing is a fixed-layout capability: the action is enabled only while a
+fixed-layout document is open, and shows disabled in reflow and empty
+windows (its accelerator is swallowed there too), so the menu never
+promises a print that will not run.
 
 No export-to-PDF (the document already is a PDF). No "save as" anything.
 
