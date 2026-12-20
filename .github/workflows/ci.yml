@@ -68,3 +68,13 @@ jobs:
 
       - name: meson test (regress targets + stress-reflow; corpus stays gitignored)
         run: meson test -C builddir regress-phase20 regress-final-audit regress-webview-anchor stress-reflow
+
+      # A direct native install must leave a compiled schema cache in its
+      # prefix (gnome.post_install), or the binary aborts on its first
+      # GSettings read. DESTDIR-staged installs skip post-install scripts
+      # by design, so this installs for real into a throwaway prefix.
+      - name: clean-prefix install smoke (post-install schema cache)
+        run: |
+          meson setup builddir-install -Dstress=false --prefix="$PWD/.install-prefix"
+          meson install -C builddir-install
+          test -f "$PWD/.install-prefix/share/glib-2.0/schemas/gschemas.compiled"

@@ -171,12 +171,14 @@ test('regress-final-audit',
   is_parallel: false,
 )
 
-# Position-reporter anchor guard (2026-09-16): the injected <style
-# id=fw-reading-css> in head always matched `r.top >= 0`, poisoning the
-# saved anchor and sending every restore to the top of the document; the
-# user script now also requires r.height > 0. Pinned by source
-# inspection — the JS only executes inside WebKitWebView, which the
-# headless suite never instantiates.
+# Position-reporter anchor guard, restore policy, and reflow Home jump.
+# The injected <style id=fw-reading-css> in head once poisoned the saved
+# anchor (every restore went to the top); the pick then meant "first id
+# below the viewport top", which restored into the next chapter. The
+# guard's shape stays pinned by source inspection, and the pick, restore
+# policy, and Home jump run inside a real WebKitWebView when a display
+# is available (they skip cleanly on headless CI until the display job
+# lands; run locally under a private compositor for the full net).
 regress_webview_anchor = executable(
   'regress-webview-anchor',
   'regress-webview-anchor.c',
@@ -188,7 +190,10 @@ test('regress-webview-anchor',
   regress_webview_anchor,
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
         'G_TEST_BUILDDIR=' + meson.project_build_root()],
-  timeout: 30,
+  # WebKit spawns its own UI/web processes on first use; give the
+  # display-backed run room. Headless runs exit immediately.
+  timeout: 180,
   protocol: 'exitcode',
+  is_parallel: false,
   is_parallel: false,
 )

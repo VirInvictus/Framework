@@ -45,6 +45,7 @@ struct _FwWebView {
   guint              hit_count;
   gboolean           load_done;       /* TRUE once load-changed FINISHED */
   gboolean           pending_end;     /* End queued before load finished */
+  gboolean           pending_start;   /* Home queued before load finished */
   gboolean           filter_ready;    /* remote-block filter attached (or
                                        * failed to compile — either way,
                                        * loads may proceed) */
@@ -62,9 +63,10 @@ struct _FwWebView {
   char              *pending_dark;    /* dark color-transform JS, run on load
                                        * — after pending_pub, since it reads
                                        * computed styles post publisher toggle */
-  char              *last_position;   /* latest {anchor,scroll_y,frac} JSON
-                                       * from the in-page scroll listener;
-                                       * read synchronously at save time */
+  char              *last_position;   /* latest {anchor,scroll_y,frac,
+                                       * doc_height} JSON from the in-page
+                                       * scroll listener; read synchronously
+                                       * at save time */
   double             last_fraction;   /* 0..1 scroll progress parsed out of
                                        * the same message; drives the
                                        * header-bar percentage */
@@ -309,6 +311,10 @@ on_counted_matches (WebKitFindController *fc G_GNUC_UNUSED,
 static void
 flush_pending_after_load (FwWebView *self)
 {
+  if (self->pending_start) {
+    self->pending_start = FALSE;
+    fw_webview_scroll_to_start (self);
+  }
   if (self->pending_end) {
     self->pending_end = FALSE;
     fw_webview_scroll_to_end (self);
@@ -391,8 +397,13 @@ on_position_message (WebKitUserContentManager *ucm G_GNUC_UNUSED,
 }
 
 /* User script: a passive, 200ms-debounced scroll listener (plus one shot
- * on load) that reports the topmost element with an id and the scroll
- * offset.  The saved JSON is the reading position. */
+ * on load) that reports the topmost on-screen element with an id, the
+ * scroll offset, and the document height.  The saved JSON is the reading
+ * position.  The anchor is only a relayout aid: restore prefers exact
+ * scroll_y whenever the layout is unchanged, so the pick being null on
+ * id-sparse pages is fine — an element merely below the viewport top
+ * (the old pick) could be the next chapter's heading several screens
+ * down, and restoring to it skipped most of a chapter. */
 static const char FW_POS_USER_SCRIPT[] =
   "(function () {"
   "  function snap() {"
@@ -408,11 +419,16 @@ static const char FW_POS_USER_SCRIPT[] =
   /* A rendered-box guard is required: our own injected reading
    * stylesheet is <style id=fw-reading-css> in head — non-rendered,
    * rect.top always 0 — and it would otherwise always win the anchor
-   * pick, sending every restore back to the top of the document. */
-  "      if (r.top >= 0 && r.height > 0) { a = nodes[i].id; break; }"
+   * pick, sending every restore back to the top of the document.
+   * The box must also intersect the viewport: an id whose top is merely
+   * below the viewport top can sit far past the fold (next chapter). */
+  "      if (r.top >= 0 && r.top < window.innerHeight && r.bottom > 0 && r.height > 0)"
+  "        { a = nodes[i].id; break; }"
   "    }"
   "    try { window.webkit.messageHandlers." FW_POS_HANDLER
-  "          .postMessage(JSON.stringify({ anchor: a, scroll_y: y, frac: f })); } catch (e) {}"
+  "          .postMessage(JSON.stringify({ anchor: a, scroll_y: y, frac: f,"
+  "                                        doc_height: se ? se.scrollHeight : 0 }));"
+  "    } catch (e) {}"
   "  }"
   "  var t = null;"
   "  window.addEventListener('scroll', function () {"
@@ -604,6 +620,7 @@ fw_webview_dispose (GObject *object)
   registry_remove (self);
   g_clear_pointer (&self->images, g_hash_table_unref);
   g_clear_pointer (&self->resources, g_hash_table_unref);
+  self->pending_start = FALSE;
   self->pending_end = FALSE;
   g_clear_pointer (&self->pending_anchor, g_free);
   g_clear_pointer (&self->pending_position, g_free);
@@ -727,6 +744,13 @@ fw_webview_get_doc_id (FwWebView *self)
   return self->doc_id;
 }
 
+WebKitWebView *
+fw_webview_get_web_view (FwWebView *self)
+{
+  g_return_val_if_fail (FW_IS_WEBVIEW (self), NULL);
+  return self->web;
+}
+
 void
 fw_webview_load_html (FwWebView *self, const char *html, GHashTable *images,
                       GHashTable *resources)
@@ -846,6 +870,23 @@ fw_webview_scroll_to_end (FwWebView *self)
 }
 
 void
+fw_webview_scroll_to_start (FwWebView *self)
+{
+  g_return_if_fail (FW_IS_WEBVIEW (self));
+  if (!self->load_done) {
+    /* Hold for after load-changed FINISHED, mirroring pending_end so a
+     * Home arriving mid-load still lands at the start. */
+    self->pending_start = TRUE;
+    return;
+  }
+  self->pending_start = FALSE;
+  webkit_web_view_evaluate_javascript (
+    self->web,
+    "window.scrollTo(0, 0);",
+    -1, NULL, NULL, NULL, NULL, NULL);
+}
+
+void
 fw_webview_copy_selection (FwWebView *self)
 {
   g_return_if_fail (FW_IS_WEBVIEW (self));
@@ -921,6 +962,25 @@ fw_webview_restore_position (FwWebView *self, const char *json)
     }
   }
 
+  JsonNode *h_node = json_object_get_member (obj, "doc_height");
+  if (h_node && JSON_NODE_HOLDS_VALUE (h_node)) {
+    GType vt = json_node_get_value_type (h_node);
+    gdouble h = 0;
+    gboolean got = FALSE;
+    if (vt == G_TYPE_DOUBLE) {
+      h = json_node_get_double (h_node);
+      got = isfinite (h) && h > 0;
+    } else if (vt == G_TYPE_INT64) {
+      h = (gdouble) json_node_get_int (h_node);
+      got = h > 0;
+    }
+    if (got) {
+      json_builder_set_member_name (b, "doc_height");
+      json_builder_add_double_value (b, h);
+      any = TRUE;
+    }
+  }
+
   json_builder_end_object (b);
   if (!any)
     return;
@@ -931,14 +991,35 @@ fw_webview_restore_position (FwWebView *self, const char *json)
   json_node_free (gen_root);
   g_autofree char *safe_json = json_generator_to_data (gen, NULL);
 
+  /* Restore policy, most precise first:
+   *  1. Layout unchanged since the save (doc_height recorded and still
+   *     matching): plain scrollTo of the saved offset — pixel exact; a
+   *     scrollIntoView would only be approximate (block:'start' snaps
+   *     the anchor's own top, not the reading line inside it).
+   *  2. Otherwise a resolvable anchor drives the jump (fonts or images
+   *     relaid out the page), but only after a consistency check: an
+   *     anchor whose current position sits far from the saved offset is
+   *     a stale below-the-fold pick from an older build, and honoring
+   *     it skipped most of a chapter.  Distrust wins, scroll_y applies.
+   *  3. No anchor (or none resolvable): saved offset, as before. */
   g_autofree char *script = g_strdup_printf (
     "(function () {"
     "  var p = %s;"
-    "  if (p.anchor) {"
-    "    var e = document.getElementById(p.anchor);"
-    "    if (e) { e.scrollIntoView({block:'start'}); return; }"
+    "  var se = document.scrollingElement || document.documentElement;"
+    "  var e = p.anchor ? document.getElementById(p.anchor) : null;"
+    "  var hasY = typeof p.scroll_y === 'number';"
+    "  if (e && hasY && typeof p.doc_height === 'number' && se &&"
+    "      Math.abs(se.scrollHeight - p.doc_height) <= Math.max(50, p.doc_height * 0.01)) {"
+    "    window.scrollTo(0, p.scroll_y); return;"
     "  }"
-    "  if (typeof p.scroll_y === 'number') window.scrollTo(0, p.scroll_y);"
+    "  if (e) {"
+    "    var top = e.getBoundingClientRect().top + (window.scrollY || 0);"
+    "    if (hasY && Math.abs(top - p.scroll_y) > window.innerHeight * 2) {"
+    "      window.scrollTo(0, p.scroll_y); return;"
+    "    }"
+    "    e.scrollIntoView({block:'start'}); return;"
+    "  }"
+    "  if (hasY) window.scrollTo(0, p.scroll_y);"
     "})()", safe_json);
   webkit_web_view_evaluate_javascript (
     self->web, script, -1, NULL, NULL, NULL, NULL, NULL);

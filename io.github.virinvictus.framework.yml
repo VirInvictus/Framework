@@ -53,6 +53,21 @@ modules:
   # Autotools.  --disable-desktopfiles avoids installing MIME files into
   # /app/share that the runtime would re-export and clash with our own
   # MIME wiring in io.github.virinvictus.framework.desktop.
+  #
+  # 3.5.30 (the newest upstream release) carries the CVE-2025-53367 fix
+  # (MMRDecoder::scanruns xr bounds checks, upstream since 3.5.29;
+  # verified present at MMRDecoder.cpp lines 593/720 of the pinned
+  # source).  Known upstream quirk: the 3.5.30 archive still self-reports
+  # "DjVuLibre-3.5.29" in NEWS and the CLI banners (the internal version
+  # markers were not all bumped), so build logs and ddjvu --help print
+  # 3.5.29; the pinned identity is this URL + sha256.  Newer public
+  # advisories (CVE-2026-149828 unbounded BZZ allocation, CVE-2026-145799
+  # / CVE-2026-146832 infinite loops, DoS class) have NO upstream fix as
+  # of this pin: no newer release exists and no vetted distro patch set
+  # is published as an applicable series, so the bundled source ships
+  # with them still open and every future pin re-checks the advisory
+  # trail before landing.  Native installs are unaffected: they link the
+  # distribution's own patched DjVuLibre and never build this module.
   - name: djvulibre
     buildsystem: autotools
     config-opts:
@@ -60,8 +75,8 @@ modules:
       - --disable-desktopfiles
     sources:
       - type: archive
-        url: https://downloads.sourceforge.net/djvu/djvulibre-3.5.28.tar.gz
-        sha256: fcd009ea7654fde5a83600eb80757bd3a76998e47d13c66b54c8db849f8f2edc
+        url: https://downloads.sourceforge.net/project/djvu/DjVuLibre/3.5.30/djvulibre-3.5.30.tar.gz
+        sha256: ee5e457d4cfebe566f94b99e5e3d3cc7f5c79ddb741c2ac2ba2e456f00329644
 
   # ── MuPDF ──────────────────────────────────────────────────────────
   # MuPDF ships its own Makefile, not autotools/meson.  Build the shared
@@ -108,7 +123,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/VirInvictus/Framework.git
-        tag: v1.0.11
+        tag: v1.0.12
         x-checker-data:
           type: git
           tag-pattern: '^v[\d.]+$'

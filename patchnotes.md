@@ -2,6 +2,18 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.12 (2026-12-20): Restore reading positions honestly, repair native install, and refresh the DjVu pin
+
+### Fixed
+
+* **Reopening an EPUB no longer skips ahead to the next chapter.** The position reporter picked the first `[id]` element merely below the viewport top; in an id-sparse chapter that is the next chapter's heading several screens down, and because restore preferred that anchor over the saved offset, a plain close/reopen could jump most of a chapter forward. The pick now requires the box to actually intersect the viewport, saves the document height, and restore prefers the exact saved offset when the layout is unchanged, honors a resolvable anchor when fonts or images relaid out the page, and distrusts a legacy anchor that disagrees with the saved offset (old entries restore correctly instead of skipping ahead). A real WebKit integration net pins the pick, all three restore routes, and the fallback for vanished anchors (#53).
+* **Home and Ctrl+Home return reflow formats to the start of the book.** The reflow branch jumped to a DOM element named `spine-0`, which TXT, Markdown, and FB2 never emit, so the keys silently did nothing in those formats; it also started after the cover on EPUBs. The jump now scrolls to the absolute document start and queues properly when it arrives during load, with cover-inclusive starts verified against a real WebKit view (#52).
+* **A fresh native Meson install launches.** The install put the schema XML in the prefix without the compiled `gschemas.compiled` cache, so the binary aborted on its first GSettings read unless a packaging step or `glib-compile-schemas` ran separately. `gnome.post_install` now compiles the cache on direct installs (skipped on DESTDIR-staged installs, where distro packaging compiles its own), the Flatpak keeps its explicit step, CI gained a clean-prefix install smoke, and the README documents the native install path (#49).
+
+### Changed
+
+* **The Flatpak bundles DjVuLibre 3.5.30**, which carries the CVE-2025-53367 fix (out-of-bounds write in MMRDecoder::scanruns; 3.5.28 predates it). The manifest documents the advisory disposition: newer public advisories (unbounded allocation, infinite loops, all denial-of-service class) have no upstream fix yet and stay open on the bundled source, while native installs link the distribution's own patched DjVuLibre (#48).
+
 ## v1.0.11 (2026-12-18): Filter TOC sidebars, close reflow gaps, and harden the sandbox
 
 ### Added

@@ -798,7 +798,7 @@ static void act_prev_page  (GSimpleAction *a, GVariant *p, gpointer d) {
 }
 static void act_first_page (GSimpleAction *a, GVariant *p, gpointer d) {
   (void)a;(void)p; FwWindow *w=d;
-  if (w->reflow_doc != NULL && w->webview) fw_webview_scroll_to_anchor (w->webview, "spine-0");
+  if (w->reflow_doc != NULL && w->webview) fw_webview_scroll_to_start (w->webview);
   else                    go_to_page (w, 0);
 }
 static void act_last_page  (GSimpleAction *a, GVariant *p, gpointer d) {

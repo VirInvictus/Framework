@@ -33,6 +33,14 @@ install_data(
 
 gnome.compile_schemas(build_by_default: true)
 
+# The in-tree cache above only feeds dev runs (GSETTINGS_SCHEMA_DIR or
+# `meson devenv`). A direct native install must leave its own compiled
+# cache in the prefix or the app aborts on its first GSettings read.
+# Meson skips post-install scripts on DESTDIR-staged installs, where
+# distro packaging compiles its own cache; the Flatpak manifest carries
+# its own explicit glib-compile-schemas step.
+gnome.post_install(glib_compile_schemas: true)
+
 # Bundled reading fonts (Phase 13.1). Three OFL families:
 #   * OpenDyslexic — accessibility / dyslexic-friendly
 #   * Atkinson Hyperlegible — high-readability sans (default)
