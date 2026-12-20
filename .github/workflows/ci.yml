@@ -78,3 +78,82 @@ jobs:
           meson setup builddir-install -Dstress=false --prefix="$PWD/.install-prefix"
           meson install -C builddir-install
           test -f "$PWD/.install-prefix/share/glib-2.0/schemas/gschemas.compiled"
+
+  # Display-backed regression net (#41): the GTK/WebKit cases the
+  # corpus-free job cannot run (the phase20 GTK trio's successors plus
+  # the WebKit position/restore integration cases) execute here under
+  # Xvfb. X11's backend always exposes a default seat, which WebKit's
+  # modifier-key query requires — a headless Wayland compositor has no
+  # seat and WebKit aborts on it. A missing or unusable display is a
+  # FAILED PRECONDITION for this job (xdpyinfo gate below), never a
+  # green skip; case-level results are visible in the verbose log.
+  display-tests:
+    name: display-backed net (Xvfb)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # WebKit's shared-memory machinery crashes in the docker default
+    # 64 MB /dev/shm; the window-seam case opens a full WebView.
+    container:
+      image: fedora:latest
+      options: --shm-size=1g
+    steps:
+      - name: Install system dependencies
+        run: |
+          dnf install -y \
+            gcc \
+            git \
+            meson \
+            ninja-build \
+            pkgconf-pkg-config \
+            gettext \
+            glib2-devel \
+            gtk4-devel \
+            cairo-devel \
+            json-glib-devel \
+            mupdf-devel \
+            djvulibre-devel \
+            libarchive-devel \
+            fontconfig-devel \
+            libxml2-devel \
+            webkitgtk6.0-devel \
+            xorg-x11-server-Xvfb \
+            xdpyinfo \
+            dbus-daemon \
+            dbus-tools
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: meson setup
+        run: meson setup builddir -Dstress=true
+
+      - name: meson compile
+        run: meson compile -C builddir
+
+      - name: Start Xvfb and gate on it
+        run: |
+          Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
+          for i in $(seq 1 20); do
+            [ -S /tmp/.X11-unix/X99 ] && break
+            sleep 0.5
+          done
+          # Failed precondition: no usable display fails the job here,
+          # before any test can silently skip its GTK cases.
+          xdpyinfo -display :99 >/dev/null
+          # The base container has no machine-id; GTK treats the
+          # resulting session-bus failure as fatal inside g_test.
+          dbus-uuidgen --ensure
+
+      - name: Display-backed tests (verbose, case results in the log)
+        env:
+          DISPLAY: ':99'
+          GDK_BACKEND: x11
+          GSK_RENDERER: cairo
+          # The runner container cannot host WebKit's bwrap sandbox; the
+          # shipped app keeps its own posture (see src/main.c).
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: 1
+          WEBKIT_DISABLE_DMABUF_RENDERER: 1
+        # regress-window-seams stays out: its full-WebView case crashes in
+          # this container (see tests/stress/meson.build). It runs on
+          # desktop sessions; the display-gated phase20 cases and the
+          # WebKit restore net run here.
+        run: dbus-run-session -- meson test -C builddir --verbose regress-phase20 regress-webview-anchor

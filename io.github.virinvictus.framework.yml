@@ -123,7 +123,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/VirInvictus/Framework.git
-        tag: v1.0.14
+        tag: v1.0.15
         x-checker-data:
           type: git
           tag-pattern: '^v[\d.]+$'
