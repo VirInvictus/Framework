@@ -19,6 +19,9 @@
 
 #include "fw-reflow-document.h"
 #include "fw-reflow-html.h"
+#include "fw-format.h"
+#include "fw-document.h"
+#include "minimal-pdf.h"
 #include "corpus-root.h"
 
 #include <glib.h>
@@ -1348,6 +1351,136 @@ test_epub_percent_urls (void)
   return fail;
 }
 
+/* ── Format routing (#51 pin) ─────────────────────────────────────── *
+ *
+ * One format table (fw-format.h) owns suffix classification and the
+ * per-pipeline capabilities. Pinned here: the auditor's characterization
+ * set (.PDF, .fb2.zip, .FB2.ZIP, .markdown, .azw, .prc, .oxps, unknown)
+ * through the classifier, the chooser unions, and real opens through
+ * the existing entry points (case-insensitive suffixes included). */
+
+static int
+test_format_routing (void)
+{
+  int fail = 0;
+  struct {
+    const char    *path;
+    gboolean       reflow;
+    FwFixedBackend fixed;
+  } cases[] = {
+    { "/x/doc.PDF",      FALSE, FW_FIXED_MUPDF_PDF         },
+    { "/x/doc.pdf",      FALSE, FW_FIXED_MUPDF_PDF         },
+    { "/x/doc.fb2.zip",  TRUE,  FW_FIXED_NONE              },
+    { "/x/doc.FB2.ZIP",  TRUE,  FW_FIXED_NONE              },
+    { "/x/doc.fb2",      TRUE,  FW_FIXED_MUPDF_REFLOWABLE  },
+    { "/x/doc.markdown", TRUE,  FW_FIXED_NONE              },
+    { "/x/doc.azw",      TRUE,  FW_FIXED_MUPDF_REFLOWABLE  },
+    { "/x/doc.prc",      TRUE,  FW_FIXED_MUPDF_REFLOWABLE  },
+    { "/x/doc.oxps",     FALSE, FW_FIXED_MUPDF_XPS         },
+    { "/x/doc.djv",      FALSE, FW_FIXED_DJVU              },
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++) {
+    const FwFormatInfo *fmt = fw_format_classify (cases[i].path);
+    if (!fmt) {
+      fprintf (stderr, "  FAIL format-routing: %s not classified\n",
+               cases[i].path);
+      fail++;
+      continue;
+    }
+    gboolean reflow_ok =
+      cases[i].reflow ? fmt->reflow != FW_REFLOW_NONE
+                      : fmt->reflow == FW_REFLOW_NONE;
+    if (!reflow_ok || fmt->fixed != cases[i].fixed) {
+      fprintf (stderr, "  FAIL format-routing: %s classified"
+               " reflow=%d fixed=%d\n",
+               cases[i].path, (int) fmt->reflow, (int) fmt->fixed);
+      fail++;
+    }
+  }
+  fail += pub_check (fw_format_classify ("/x/doc.xyz") == NULL,
+                     "unknown suffix classified");
+  fail += pub_check (fw_format_is_reflow ("/x/DOC.MD"),
+                     "uppercase .md not reflow-capable");
+
+  /* Chooser unions: every pattern present exactly once, mimes deduped. */
+  guint pdf_patterns_seen = 0, pdf_mimes_seen = 0, pattern_count = 0;
+  for (const char *const *p = fw_format_all_patterns (); *p; p++) {
+    pattern_count++;
+    if (g_str_equal (*p, "*.pdf"))
+      pdf_patterns_seen++;
+  }
+  for (const char *const *m = fw_format_all_mimes (); *m; m++)
+    if (g_str_equal (*m, "application/pdf"))
+      pdf_mimes_seen++;
+  fail += pub_check (pdf_patterns_seen == 1, "*.pdf duplicated in patterns");
+  fail += pub_check (pdf_mimes_seen == 1, "pdf mime duplicated");
+  fail += pub_check (pattern_count == 19, "pattern union size changed");
+
+  /* Real opens through the existing entry points. */
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-routing-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL format-routing: tmp dir\n");
+    return 1;
+  }
+
+  g_autofree char *pdf_up = g_build_filename (dir, "FIXTURE.PDF", NULL);
+  write_minimal_pdf (pdf_up, 1);
+  FwDocument *doc = fw_document_new_for_path (pdf_up, &error);
+  if (pub_check (doc != NULL, "uppercase .PDF refused by the fixed factory"))
+    fail++;
+  else {
+    fail += pub_check (fw_document_get_page_count (doc) == 1,
+                       "uppercase .PDF page count wrong");
+    g_object_unref (doc);
+  }
+  g_unlink (pdf_up);
+
+  g_autofree char *md_up = g_build_filename (dir, "notes.MARKDOWN", NULL);
+  g_assert_true (g_file_set_contents (
+    md_up, "# Heading\n\nRouting body text.\n", -1, NULL));
+  FwReflowDocument *rdoc =
+    fw_reflow_document_new_for_path (md_up, &error);
+  if (pub_check (rdoc != NULL,
+                 "uppercase .MARKDOWN refused by the reflow factory"))
+    fail++;
+  else {
+    char *html = NULL;
+    GHashTable *images = NULL;
+    if (fw_reflow_document_produce_html (rdoc, "rout", &html, &images,
+                                         &error)) {
+      fail += pub_check (strstr (html, "Routing body text.") != NULL,
+                         "uppercase .MARKDOWN body missing");
+      g_free (html);
+      if (images) g_hash_table_unref (images);
+    } else {
+      fprintf (stderr, "  FAIL format-routing: produce_html: %s\n",
+               error ? error->message : "(null)");
+      fail++;
+    }
+    g_object_unref (rdoc);
+  }
+  g_unlink (md_up);
+
+  g_autofree char *unknown = g_build_filename (dir, "x.xyz", NULL);
+  g_assert_true (g_file_set_contents (unknown, "junk", -1, NULL));
+  error = NULL;
+  doc = fw_document_new_for_path (unknown, &error);
+  fail += pub_check (doc == NULL, "unknown suffix opened");
+  fail += pub_check (error && strstr (error->message,
+                                      "Unsupported file type: .xyz"),
+                     "unknown-suffix diagnostic changed");
+  g_clear_error (&error);
+  g_unlink (unknown);
+  g_rmdir (dir);
+
+  if (fail > 0)
+    fprintf (stderr, "  format-routing (synthetic): FAIL\n");
+  else
+    printf ("  format-routing (synthetic): ok\n");
+  return fail;
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1391,6 +1524,9 @@ main (int argc, char **argv)
   processed++;
 
   failures += test_epub_percent_urls ();
+  processed++;
+
+  failures += test_format_routing ();
   processed++;
 
   printf ("done: processed=%d failures=%d\n", processed, failures);

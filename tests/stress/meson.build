@@ -144,7 +144,10 @@ regress_phase20 = executable(
 test('regress-phase20',
   regress_phase20,
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
-        'G_TEST_BUILDDIR=' + meson.project_build_root()],
+        'G_TEST_BUILDDIR=' + meson.project_build_root(),
+        # The window-seam test constructs an FwWindow, which reads the
+        # app GSettings schema from the in-tree compiled cache.
+        'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'],
   timeout: 60,
   protocol: 'exitcode',
   is_parallel: false,

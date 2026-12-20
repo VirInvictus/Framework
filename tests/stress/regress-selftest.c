@@ -18,6 +18,8 @@
 
 #include <glib.h>
 #include <glib/gstdio.h>
+
+#include "minimal-pdf.h"
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,46 +35,7 @@ selftest_bin (void)
   return bin;
 }
 
-/* Generate a valid one-page PDF (Helvetica text) with correct xref
- * offsets into `path`. MuPDF repairs broken xrefs, but a correct one
- * keeps the fixture honest. */
-static void
-write_minimal_pdf (const char *path)
-{
-  GString *g = g_string_new (NULL);
-  guint offsets[5];
-  int n = 0;
-
-  g_string_append (g, "%PDF-1.4\n");
-
-  struct { int num; const char *body; } objs[] = {
-    { 1, "<< /Type /Catalog /Pages 2 0 R >>" },
-    { 2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>" },
-    { 3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-         "/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>" },
-    { 4, "<< /Length 43 >>\nstream\nBT /F1 24 Tf 72 720 Td (fw) Tj ET\n"
-         "endstream" },
-    { 5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" },
-  };
-
-  for (gsize i = 0; i < G_N_ELEMENTS (objs); i++) {
-    offsets[n++] = g->len;
-    g_string_append_printf (g, "%d 0 obj\n%s\nendobj\n",
-                            objs[i].num, objs[i].body);
-  }
-
-  guint xref_off = g->len;
-  g_string_append_printf (g, "xref\n0 %u\n", n + 1);
-  g_string_append (g, "0000000000 65535 f \n");
-  for (int i = 0; i < n; i++)
-    g_string_append_printf (g, "%010u 00000 n \n", offsets[i]);
-  g_string_append (g, "trailer\n<< /Size 6 /Root 1 0 R >>\n"
-                      "startxref\n");
-  g_string_append_printf (g, "%u\n%%%%EOF\n", xref_off);
-
-  g_assert_true (g_file_set_contents (path, g->str, -1, NULL));
-  g_string_free (g, TRUE);
-}
+/* write_minimal_pdf comes from the shared minimal-pdf.h. */
 
 /* Spawn the binary with every display variable stripped: the
  * documented headless invocation.  The status comes from a direct
@@ -133,7 +96,7 @@ test_selftest_valid_pdf_headless (void)
 {
   g_autofree char *dir = g_dir_make_tmp ("fw-selftest-XXXXXX", NULL);
   g_autofree char *pdf = g_build_filename (dir, "fixture.pdf", NULL);
-  write_minimal_pdf (pdf);
+  write_minimal_pdf (pdf, 1);
 
   char *stderr_buf = NULL;
   int status = run_selftest (pdf, &stderr_buf);

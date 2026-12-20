@@ -4,6 +4,7 @@
  */
 
 #include "fw-reflow-document.h"
+#include "fw-format.h"
 #include "fw-reflow-document-txt.h"
 #include "fw-reflow-document-fb2.h"
 #include "fw-reflow-document-epub.h"
@@ -138,49 +139,12 @@ fw_reflow_document_get_resources (FwReflowDocument *self)
   return iface->get_resources ? iface->get_resources (self) : NULL;
 }
 
-/* ── Path probe + factory ─────────────────────────────────────────── */
-
-static gboolean
-path_has_ext (const char *path, const char *ext_lower)
-{
-  if (!path)
-    return FALSE;
-  const char *dot = strrchr (path, '.');
-  if (!dot)
-    return FALSE;
-  return g_ascii_strcasecmp (dot + 1, ext_lower) == 0;
-}
-
-/* Case-insensitive suffix match — for compound extensions like .fb2.zip
- * that path_has_ext (last-component only) can't catch. */
-static gboolean
-path_has_suffix_ci (const char *path, const char *suffix)
-{
-  if (!path)
-    return FALSE;
-  gsize lp = strlen (path), ls = strlen (suffix);
-  return lp >= ls && g_ascii_strcasecmp (path + lp - ls, suffix) == 0;
-}
-
 gboolean
 fw_reflow_path_is_supported (const char *path)
 {
-  /* Reflow-handled formats (foliate-js ports):
-   *   TXT  (v0.40.0)
-   *   FB2 / FB2.ZIP — bare (v0.41.0), zipped (v0.67.0)
-   *   EPUB (v0.42.0)
-   *   MOBI / PRC — KF7 (v0.52.0) and KF8 (v0.55.0)
-   *   AZW / AZW3 — KF8 (v0.55.0) */
-  return path_has_ext (path, "txt") ||
-         path_has_ext (path, "md") ||
-         path_has_ext (path, "markdown") ||
-         path_has_ext (path, "fb2") ||
-         path_has_suffix_ci (path, ".fb2.zip") ||
-         path_has_ext (path, "epub") ||
-         path_has_ext (path, "mobi") ||
-         path_has_ext (path, "prc") ||
-         path_has_ext (path, "azw") ||
-         path_has_ext (path, "azw3");
+  /* One table (fw-format.c) owns every suffix and what each pipeline
+   * can do with it; this predicate just reads the reflow column. */
+  return fw_format_is_reflow (path);
 }
 
 FwReflowDocument *
@@ -188,24 +152,33 @@ fw_reflow_document_new_for_path (const char *path, GError **error)
 {
   g_return_val_if_fail (path != NULL, NULL);
 
-  FwReflowDocument *doc = NULL;
-
-  if (path_has_ext (path, "txt"))
-    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_txt_new ());
-  else if (path_has_ext (path, "md") || path_has_ext (path, "markdown"))
-    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_md_new ());
-  else if (path_has_ext (path, "fb2") || path_has_suffix_ci (path, ".fb2.zip"))
-    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_fb2_new ());
-  else if (path_has_ext (path, "epub"))
-    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_epub_new ());
-  else if (path_has_ext (path, "mobi") || path_has_ext (path, "prc") ||
-           path_has_ext (path, "azw")  || path_has_ext (path, "azw3"))
-    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_mobi_new ());
-
-  if (!doc) {
+  const FwFormatInfo *fmt = fw_format_classify (path);
+  if (!fmt || fmt->reflow == FW_REFLOW_NONE) {
     g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                  "No reflow backend for: %s", path);
     return NULL;
+  }
+
+  FwReflowDocument *doc = NULL;
+  switch (fmt->reflow) {
+  case FW_REFLOW_TXT:
+    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_txt_new ());
+    break;
+  case FW_REFLOW_MD:
+    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_md_new ());
+    break;
+  case FW_REFLOW_FB2:
+    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_fb2_new ());
+    break;
+  case FW_REFLOW_EPUB:
+    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_epub_new ());
+    break;
+  case FW_REFLOW_MOBI:
+    doc = FW_REFLOW_DOCUMENT (fw_reflow_document_mobi_new ());
+    break;
+  case FW_REFLOW_NONE:
+  default:
+    g_assert_not_reached ();
   }
 
   if (!fw_reflow_document_open (doc, path, error)) {

@@ -137,6 +137,18 @@ struct _FwWindow {
    * — matching SumatraPDF's killer feature for the LaTeX/Typst flow.
    * Monitor is replaced on every fw_window_open_file. */
   GFileMonitor         *file_monitor;
+  gboolean              reload_in_progress;  /* the current open is an
+                                                 * auto-reload attempt (the
+                                                 * failure path keeps the
+                                                 * watch alive instead of
+                                                 * killing it) */
+  char                 *reload_target_path; /* the path an auto-reload
+                                             * is trying to open; set
+                                             * when an attempt fails so
+                                             * the next change reopens
+                                             * it even though the
+                                             * window holds no document
+                                             * and file_path is NULL */
   guint                 reload_debounce_id;  /* g_timeout source for debouncing
                                               * rapid CHANGED events during a write */
 
@@ -1148,6 +1160,39 @@ on_print_draw_page (GtkPrintOperation *op, GtkPrintContext *ctx,
                     page_nr + 1, dpi, fit);
 }
 
+/* Explicit Reload Document: reopen the current path in either
+ * reading mode. Reading position restores through the ordinary state
+ * save/load in fw_window_open_file. Independent of the auto-reload
+ * monitor (#47) — this is the manual retry (#50). */
+/* Re-evaluate the document-backed actions' enabled state (#45, #50):
+ * Print exists only when a fixed-layout document is loaded (reflow
+ * printing is not implemented — the honest disable, not a silent
+ * no-op); Reload exists whenever a document of either pipeline is
+ * open. Disabled actions grey out in the menu and swallow their
+ * accelerators. */
+static void
+fw_window_update_actions_enabled (FwWindow *self)
+{
+  GAction *print = g_action_map_lookup_action (G_ACTION_MAP (self), "print");
+  if (print && g_action_get_enabled (print) != (self->document != NULL))
+    g_simple_action_set_enabled (G_SIMPLE_ACTION (print),
+                                 self->document != NULL);
+  GAction *reload = g_action_map_lookup_action (G_ACTION_MAP (self), "reload");
+  if (reload && g_action_get_enabled (reload) != (self->file_path != NULL))
+    g_simple_action_set_enabled (G_SIMPLE_ACTION (reload),
+                                 self->file_path != NULL);
+}
+
+static void act_reload (GSimpleAction *a, GVariant *p, gpointer d)
+{
+  (void)a;(void)p;
+  FwWindow *self = d;
+  if (!self->file_path)
+    return;
+  g_autofree char *path = g_strdup (self->file_path);
+  fw_window_open_file (self, path);
+}
+
 static void act_print (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
@@ -1458,6 +1503,7 @@ static void act_shortcuts (GSimpleAction *a, GVariant *p, gpointer d)
 
   GtkListBox *g_file = fw_pref_group (page, "File", NULL);
   add_shortcut_row (g_file, "Open",  "<Control>o");
+  add_shortcut_row (g_file, "Reload", "<Control><Shift>o");
   add_shortcut_row (g_file, "Print", "<Control>p");
   add_shortcut_row (g_file, "Close window", "<Control>w");
   add_shortcut_row (g_file, "Quit",  "<Control>q");
@@ -1901,6 +1947,7 @@ fw_window_constructed (GObject *object)
   g_object_unref (comic_section);
 
   g_menu_append (menu, "Render as Fixed Pages", "win.prefer-fixed-layout");
+  g_menu_append (menu, "Reload", "win.reload");
   g_menu_append (menu, "Print…", "win.print");
   g_menu_append (menu, "Save Embedded Files…", "win.save-attachments");
   g_menu_append (menu, "Reading Settings…", "win.reading-settings");
@@ -2211,6 +2258,7 @@ fw_window_constructed (GObject *object)
     { .name = "rotate-ccw",    .activate = act_rotate_ccw },
     { .name = "copy",          .activate = act_copy },
     { .name = "print",         .activate = act_print },
+    { .name = "reload",        .activate = act_reload },
     { .name = "save-attachments",  .activate = act_save_attachments },
     { .name = "properties",        .activate = act_properties },
     { .name = "close",             .activate = act_close_window },
@@ -2220,6 +2268,9 @@ fw_window_constructed (GObject *object)
   };
   g_action_map_add_action_entries (G_ACTION_MAP (self), win_entries,
                                    G_N_ELEMENTS (win_entries), self);
+  /* Empty window: no document, no path — Print and Reload start
+     disabled (#45). */
+  fw_window_update_actions_enabled (self);
 
   /* ── Stateful settings-backed action: Kinetic Scrolling toggle ──
    * g_settings_create_action returns a GAction whose state is bound
@@ -2529,13 +2580,24 @@ reload_document_idle (gpointer user_data)
   FwWindow *self = FW_WINDOW (user_data);
   self->reload_debounce_id = 0;
 
-  if (!self->file_path)
+  /* A failed attempt leaves the window empty (file_path NULL) but
+     keeps its reload target: the next change at that path reopens
+     (#47). A user-initiated open that fails leaves no target and no
+     watch, so this only re-engages after an auto-reload failure. */
+  const char *target =
+    self->file_path ? self->file_path : self->reload_target_path;
+  if (!target)
     return G_SOURCE_REMOVE;
 
   /* fw_window_open_file frees self->file_path early — copy first. */
-  g_autofree char *path = g_strdup (self->file_path);
+  g_autofree char *path = g_strdup (target);
   FW_TRACE_WINDOW ("auto-reload: '%s'", path);
+  /* An auto-reload open that fails must not kill the watch: the
+     failure path re-arms the monitor for this same path and stays
+     quiet until the next change (#47). */
+  self->reload_in_progress = TRUE;
   fw_window_open_file (self, path);
+  self->reload_in_progress = FALSE;
   /* Only celebrate when something actually opened: a reload of a file
    * that no longer parses drops the window to the empty page, and
    * "Document updated" over an error dialog was a lie. */
@@ -2762,6 +2824,11 @@ fw_window_open_reflow (FwWindow *self, const char *path)
 
   self->reflow_doc = doc;
   self->file_path  = g_strdup (path);
+  g_clear_pointer (&self->reload_target_path, g_free);
+
+  /* Reflow windows have no fixed-layout document: Print stays
+     disabled, Reload is available (#45, #50). */
+  fw_window_update_actions_enabled (self);
 
   fw_webview_load_html (self->webview, html, images,
                         fw_reflow_document_get_resources (doc));
@@ -2924,14 +2991,34 @@ fw_window_open_file (FwWindow *self, const char *path)
       gtk_widget_set_tooltip_text (GTK_WIDGET (self->next_page_button),
                                    "Next page (Page Down)");
     }
-    GtkAlertDialog *dlg = gtk_alert_dialog_new ("%s", "Cannot Open Document");
-    gtk_alert_dialog_set_detail (dlg, error->message);
-    gtk_alert_dialog_show (dlg, GTK_WINDOW (self));
-    g_object_unref (dlg);
+    if (self->reload_in_progress) {
+      /* Auto-reload of a file that is momentarily invalid (an editor
+         mid-write): keep the success toast suppressed, do not stack a
+         modal per filesystem event, and KEEP WATCHING the same path so
+         the next valid replacement reopens automatically (#47). */
+      FW_TRACE_WINDOW ("auto-reload failed; re-arming the watch: '%s'",
+                       path);
+      g_free (self->reload_target_path);
+      self->reload_target_path = g_strdup (path);
+      fw_window_start_monitor (self, path);
+      fw_window_show_toast (self, "Reload failed — waiting for changes");
+    } else {
+      /* A user-initiated open that fails ends the auto-reload lane:
+         the empty window is theirs, not a wait-for-changes state. */
+      g_clear_pointer (&self->reload_target_path, g_free);
+      GtkAlertDialog *dlg =
+        gtk_alert_dialog_new ("%s", "Cannot Open Document");
+      gtk_alert_dialog_set_detail (dlg, error->message);
+      gtk_alert_dialog_show (dlg, GTK_WINDOW (self));
+      g_object_unref (dlg);
+    }
+    /* Nothing is open: document-backed actions must be disabled. */
+    fw_window_update_actions_enabled (self);
     return;
   }
 
   self->file_path = g_strdup (path);
+  g_clear_pointer (&self->reload_target_path, g_free);
 
   /* Start watching the new file for changes — auto-reload on
    * recompile (LaTeX, Typst, anything that rewrites the same path). */
@@ -2972,6 +3059,9 @@ fw_window_open_file (FwWindow *self, const char *path)
   g_autofree char *basename = g_path_get_basename (path);
   gtk_label_set_text (self->title_label, basename);
   gtk_widget_set_tooltip_text (GTK_WIDGET (self->title_label), path);
+
+  /* Document-backed actions (Print, Reload) follow the open state. */
+  fw_window_update_actions_enabled (self);
 
   /* Load saved state for this document */
   FwDocumentState *saved = fw_state_load (path);
@@ -3110,6 +3200,7 @@ fw_window_dispose (GObject *object)
   if (!self->state_saved)
     fw_window_save_state (self);
   fw_window_stop_monitor (self);
+  g_clear_pointer (&self->reload_target_path, g_free);
 
   if (self->toast_hide_id) {
     g_source_remove (self->toast_hide_id);
