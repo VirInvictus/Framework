@@ -2,6 +2,20 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.13 (2026-12-20): Make state, search labels, EPUB paths, and the smoke gate behave as documented
+
+### Fixed
+
+* **The reading-state 500-entry cap is enforced during the session, not just at startup.** Saving past 500 distinct documents in one session grew `state.json` past the documented maximum and made every later save serialize a bigger file; the same LRU eviction the startup prune uses now runs inside every save, so updating an existing entry at the cap evicts nothing and a new one evicts the oldest (#38).
+* **Search in reflow documents reports an honest total instead of a false "1 of N".** WebKit's find controller exposes no current-match index, but the window fed a zero into the "N of M" formatter anyway, so every reflow search claimed the first match forever. The label formatting moved into one helper: fixed layout keeps the real ordinal, reflow shows the total while WebKit's own selection still cycles the matches (#39).
+* **EPUB chapters with percent-encoded manifest paths open again.** An OPF href like `Chapter%20Two.xhtml` names the ZIP member `Chapter Two.xhtml` per the EPUB 3 OCF URL rules, but manifest keys were stored raw while the link rewriter and stylesheet collector each unescaped on their own, so the escaped chapter dropped silently and its links and TOC entry missed. One resolver now decodes once for every caller, including a literal `%` in a member name (spelled `%25` in a conforming href) (#40).
+* **The TOC filter entry is actually visible on F9.** The entry inside each sidebar's GtkSearchBar was marked visible while the bar itself stayed in closed search mode, so the entry never mapped and could not be clicked or keyboard-reached; the reflow sidebar had no key-capture fallback either. Opening a sidebar with a TOC now opens the bar (and closes it for TOC-less documents), Escape clears the filter without hiding the entry, and the reflow sidebar captures keys like the fixed-layout one (#42).
+* **The headless smoke gate works headless.** `--self-test` called `gtk_init()`, which aborted the process before opening the document on a machine with neither X11 nor Wayland; it now continues without a display (the document, cache, and texture path it exercises needs none). A new registered `regress-selftest` net generates a one-page PDF, runs the real binary with display variables stripped, and pins the pass and missing-file exits (#37).
+
+### Changed
+
+* **The unused `view_mode` field is gone from reading-state saves.** It was written on every save and never read (restoration drives off `zoom_mode`, `webview_pos`, and the fixed-layout position fields); new saves omit the key, entries written by older builds still load, and the key gets defined again if single-page mode ever lands (#46).
+
 ## v1.0.12 (2026-12-20): Restore reading positions honestly, repair native install, and refresh the DjVu pin
 
 ### Fixed

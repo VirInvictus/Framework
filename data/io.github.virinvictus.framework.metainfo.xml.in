@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.0.13" date="2026-12-20">
+      <description>
+        <p>Reading state stays inside its documented 500-entry cap during a session, EPUB chapters with percent-encoded paths open again, the ebook table of contents filter is actually visible, ebook search reports an honest total, and the headless smoke test works without a display.</p>
+      </description>
+    </release>
     <release version="1.0.12" date="2026-12-20">
       <description>
         <p>Reopening an ebook restores the exact saved position instead of jumping to the next chapter, Home works in every reflow format, a fresh native install launches without extra steps, and the Flatpak bundles a DjVuLibre with the 2025 MMR decoder security fix.</p>

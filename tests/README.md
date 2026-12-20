@@ -75,9 +75,12 @@ tracker follow-up: the PDF metadata clamp, the DjVu lock discipline,
 the MOBI INDX zero-length guard, and the MOBI INDX fixed-count guard
 (issue #3, v1.0.3); builds synthetic documents, and skips the DjVu
 case when the corpus file is absent), and `regress-webview-anchor`
-(pins the v1.0.2 reading-position restore fix by source inspection of
-the injected position-reporter script; the script only executes
-inside WebKitWebView, which the headless suite never instantiates). The
+(pins the reading-position restore policy: source inspection plus a
+real-WebKit integration net that runs when a display is available and
+skips cleanly without one) and `regress-selftest` (spawns the real
+binary with `--self-test`, display variables stripped, against a
+generated one-page PDF: valid input passes, a missing file exits 1).
+The
 benchmarks (`bench-render`, `bench-startup`,
 `bench-cache-hit-rate`) are built but not registered; invoke them
 directly.

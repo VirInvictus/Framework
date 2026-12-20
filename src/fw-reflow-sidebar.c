@@ -132,6 +132,9 @@ on_filter_entry_stop (GtkSearchEntry *entry G_GNUC_UNUSED,
 {
   FwReflowSidebar *self = FW_REFLOW_SIDEBAR (user_data);
   gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
+  /* GtkSearchBar's own stop-search handler closed the bar; Escape here
+     means "clear the filter". Reopen it to keep the F9 contract. */
+  gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
   return FALSE;
 }
 
@@ -175,8 +178,11 @@ fw_reflow_sidebar_set_toc (FwReflowSidebar *self, GListModel *toc_model)
     }
   }
 
-  /* Hide the filter entry for TOC-less documents (TXT has none). */
+  /* Hide the filter entry for TOC-less documents (TXT has none).  The
+     bar must match: an entry inside a closed GtkSearchBar stays
+     unmapped however visible it is (#42). */
   guint n = g_list_model_get_n_items (G_LIST_MODEL (self->source_store));
+  gtk_search_bar_set_search_mode (self->filter_bar, n > 0);
   gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), n > 0);
 
   /* A new TOC invalidates the old filter text and selection. */
@@ -271,6 +277,10 @@ fw_reflow_sidebar_init (FwReflowSidebar *self)
                             GTK_WIDGET (self->filter_entry));
   gtk_search_entry_set_placeholder_text (self->filter_entry,
                                          "Filter contents…");
+  /* Keys typed anywhere in the sidebar reach the filter, matching the
+     fixed-layout sidebar's capture behavior (#42). */
+  gtk_search_bar_set_key_capture_widget (self->filter_bar,
+                                         GTK_WIDGET (self));
   gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), FALSE);
   g_signal_connect (self->filter_entry, "search-changed",
                     G_CALLBACK (on_filter_entry_changed), self);

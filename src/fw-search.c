@@ -392,3 +392,23 @@ fw_search_init (FwSearch *self)
   self->current = -1;
   self->hits = g_array_new (FALSE, FALSE, sizeof (FwSearchHit));
 }
+
+void
+fw_search_format_label (char *buf, gsize buf_len, int current, int count,
+                        gboolean has_ordinal, gboolean running)
+{
+  g_return_if_fail (buf != NULL);
+  g_return_if_fail (buf_len > 0);
+
+  if (count == 0) {
+    g_snprintf (buf, buf_len, "%s", running ? "Searching…" : "");
+    return;
+  }
+  if (has_ordinal)
+    g_snprintf (buf, buf_len, "%d of %d%s",
+                current >= 0 ? current + 1 : 0,
+                count,
+                running ? "+" : "");
+  else
+    g_snprintf (buf, buf_len, "%d%s", count, running ? "+" : "");
+}

@@ -509,7 +509,7 @@ recorded open at the end.*
 - [ ] **Reading measure control (rank 5)**: `--measure: 38em` hardcoded in the reading CSS (`fw-reflow-html.c`); one schema key + one Reading Settings row benefits every reflow format.
 - [ ] **Reflow print parity or honest disable (rank 6)**: Ctrl+P is a silent no-op on reflow formats (`act_print` early-returns; reflow never sets `self->document`). Either `WebKitPrintOperation` (already linked) or a visible "not printable" message; decide at implementation time.
 - [ ] **Thumbnail sidebar (rank 7)**: the expensive half (persistent thumbnail tier) shipped Phase 2; a GtkGridView rail alongside the TOC fixes comics and scanned PDFs. Rotation rendering stays at 0 per the polish note below.
-- [ ] **Single-page view mode (rank 8)**: the state schema already persists an unconsumed `view_mode` key; prerequisite for presentation mode. Lives in Deferred below until this box opens.
+- [ ] **Single-page view mode (rank 8)**: prerequisite for presentation mode. The dormant `view_mode` state key was removed in v1.0.13 (written, never read); define the key when this box actually lands. Lives in Deferred below until it opens.
 - [ ] **stext render-time pre-warm (rank 9)**: the recorded Sumatra `RenderCache.cpp:790` follow-up (Phase 11 Tier 1 box): extract stext during render-worker success. Touches the render hot loop; stress suite after.
 - [ ] **Markdown local images + syntax highlighting (rank 10)**: local images ride the existing `framework-img://` scheme; highlighting is decided (2026-09-15, Brandon): hand-rolled fenced-code tokenizer, no new dependency and no second vendored surface.
 - [ ] **Pinch-to-zoom (rank 11)**: `GtkGestureZoom` into the existing fit machinery; gesture-arbitration risk noted at audit time.

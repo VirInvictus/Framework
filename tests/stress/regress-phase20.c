@@ -592,6 +592,136 @@ test_cache_bytes_cap_trims_prev_slots (const char *dir)
  * XDG_DATA_HOME at a tmp dir so the host's real state file is never
  * touched. */
 
+/* ── fw-state on-save cap (#38 pin) ───────────────────────────────── *
+ *
+ * The documented 500-entry bound was only enforced by the startup
+ * prune: a single session saving past 500 distinct documents grew the
+ * file past the cap (and paid the growing serialization cost on every
+ * save after). The cap is now enforced inside fw_state_save. Seeded
+ * timestamps are staggered by whole seconds so the eviction victim is
+ * deterministic. */
+
+static void
+test_state_cap_on_save (void)
+{
+  g_assert_true (g_str_has_prefix (g_get_user_data_dir (),
+                                   state_isolation_dir));
+
+  g_autofree char *state_dir =
+    g_build_filename (g_get_user_data_dir (), "framework", NULL);
+  g_mkdir_with_parents (state_dir, 0755);
+  g_autofree char *state_path =
+    g_build_filename (state_dir, "state.json", NULL);
+  g_autoptr (GError) error = NULL;
+
+  /* Seed 500 entries with distinct whole-second timestamps:
+   * /tmp/cap-doc-000.pdf is the oldest. */
+  GString *seed = g_string_new ("{\n");
+  for (int i = 0; i < 500; i++) {
+    g_autoptr (GDateTime) t =
+      g_date_time_new_from_unix_utc (1700000000 + (gint64) i);
+    g_autofree char *ts = g_date_time_format_iso8601 (t);
+    g_string_append_printf (seed,
+      "  \"/tmp/cap-doc-%03d.pdf\": { \"page\": 1, "
+      "\"zoom_mode\": \"manual\", "
+      "\"last_opened\": \"%s\" }%s\n",
+      i, ts, i < 499 ? "," : "");
+  }
+  g_string_append (seed, "}\n");
+  g_assert_true (g_file_set_contents (state_path, seed->str, -1, NULL));
+  g_string_free (seed, TRUE);
+
+  /* The 501st distinct save must evict the oldest entry. */
+  FwDocumentState st = { .page = 7, .scroll_position = 0.25,
+                         .zoom_level = 1.0,
+                         .zoom_mode = (char *) "manual",
+                         .rotation = 0 };
+  fw_state_save ("/tmp/cap-doc-new.pdf", &st);
+
+  g_autoptr (JsonParser) parser = json_parser_new ();
+  g_assert_true (json_parser_load_from_file (parser, state_path, &error));
+  g_assert_no_error (error);
+  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_assert_nonnull (root);
+  g_assert_cmpuint (g_list_length (json_object_get_members (root)), ==, 500);
+  g_assert_false (json_object_has_member (root, "/tmp/cap-doc-000.pdf"));
+  g_assert_true (json_object_has_member (root, "/tmp/cap-doc-001.pdf"));
+  g_assert_true (json_object_has_member (root, "/tmp/cap-doc-new.pdf"));
+
+  /* Re-saving an entry that already exists at the cap evicts nothing. */
+  fw_state_save ("/tmp/cap-doc-new.pdf", &st);
+  g_autoptr (JsonParser) parser2 = json_parser_new ();
+  g_assert_true (json_parser_load_from_file (parser2, state_path, &error));
+  g_assert_no_error (error);
+  JsonObject *root2 = json_node_get_object (json_parser_get_root (parser2));
+  g_assert_nonnull (root2);
+  g_assert_cmpuint (g_list_length (json_object_get_members (root2)), ==, 500);
+  g_assert_true (json_object_has_member (root2, "/tmp/cap-doc-001.pdf"));
+  g_assert_true (json_object_has_member (root2, "/tmp/cap-doc-new.pdf"));
+}
+
+/* ── legacy view_mode key (#46 pin) ──────────────────────────────── *
+ *
+ * The dormant view_mode field was removed from FwDocumentState and new
+ * saves omit the key; entries written by older builds must still load
+ * with their real fields intact. */
+
+static void
+test_state_legacy_view_mode_tolerated (void)
+{
+  g_assert_true (g_str_has_prefix (g_get_user_data_dir (),
+                                   state_isolation_dir));
+
+  g_autofree char *state_dir =
+    g_build_filename (g_get_user_data_dir (), "framework", NULL);
+  g_mkdir_with_parents (state_dir, 0755);
+  g_autofree char *state_path =
+    g_build_filename (state_dir, "state.json", NULL);
+  g_autoptr (GError) error = NULL;
+
+  g_autoptr (GDateTime) now = g_date_time_new_now_utc ();
+  g_autofree char *ts = g_date_time_format_iso8601 (now);
+  g_autofree char *legacy = g_strdup_printf (
+    "{\n"
+    "  \"/tmp/legacy.pdf\": {\n"
+    "    \"page\": 42,\n"
+    "    \"scroll_position\": 0.6,\n"
+    "    \"zoom_level\": 1.5,\n"
+    "    \"zoom_mode\": \"fit-width\",\n"
+    "    \"view_mode\": \"continuous\",\n"
+    "    \"rotation\": 0,\n"
+    "    \"last_opened\": \"%s\"\n"
+    "  }\n"
+    "}\n", ts);
+  g_assert_true (g_file_set_contents (state_path, legacy, -1, NULL));
+
+  /* A pre-v1.0.13 entry loads, view_mode key ignored, rest intact. */
+  FwDocumentState *loaded = fw_state_load ("/tmp/legacy.pdf");
+  g_assert_nonnull (loaded);
+  g_assert_cmpint (loaded->page, ==, 42);
+  g_assert_cmpfloat (loaded->scroll_position, >=, 0.59);
+  g_assert_cmpfloat (loaded->scroll_position, <=, 0.61);
+  g_assert_cmpstr (loaded->zoom_mode, ==, "fit-width");
+  fw_document_state_free (loaded);
+
+  /* New saves omit the key while retaining the other fields. */
+  FwDocumentState st = { .page = 3, .scroll_position = 0.4,
+                         .zoom_level = 2.0,
+                         .zoom_mode = (char *) "manual",
+                         .rotation = 90 };
+  fw_state_save ("/tmp/legacy.pdf", &st);
+
+  g_autoptr (JsonParser) parser = json_parser_new ();
+  g_assert_true (json_parser_load_from_file (parser, state_path, &error));
+  g_assert_no_error (error);
+  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  JsonObject *entry = json_object_get_object_member (root, "/tmp/legacy.pdf");
+  g_assert_nonnull (entry);
+  g_assert_false (json_object_has_member (entry, "view_mode"));
+  g_assert_cmpint ((int) json_object_get_int_member (entry, "page"), ==, 3);
+  g_assert_cmpint ((int) json_object_get_int_member (entry, "rotation"), ==, 90);
+}
+
 static void
 test_state_corrupt_entries (void)
 {
@@ -668,6 +798,172 @@ test_state_corrupt_entries (void)
   g_assert_false (json_object_has_member (root, "/tmp/array-entry.pdf"));
   g_assert_false (json_object_has_member (root, "/tmp/number-entry.pdf"));
   g_assert_true (json_object_has_member (root, "/tmp/valid.pdf"));
+}
+
+/* ── F9 filter reveal (#42 pin) ───────────────────────────────────── *
+ *
+ * Opening the TOC sidebars exposes a live filter entry — but both
+ * GtkSearchBars shipped with search-mode FALSE, so the (visible) entry
+ * never mapped and could not be clicked or reached by keyboard; the
+ * reflow sidebar additionally had no key-capture fallback. set_toc now
+ * opens the bar whenever a TOC exists and closes it for TOC-less
+ * documents, and the reflow sidebar captures keys like the fixed one. */
+
+static void
+pump_main (guint ms)
+{
+  gint64 deadline = g_get_monotonic_time () + (gint64) ms * 1000;
+  GMainContext *mc = g_main_context_default ();
+  while (g_get_monotonic_time () < deadline)
+    {
+      while (g_main_context_pending (mc))
+        g_main_context_iteration (mc, FALSE);
+      g_usleep (10000);
+    }
+}
+
+static void
+test_sidebar_filter_revealed (void)
+{
+  if (!have_display) {
+    g_test_skip ("GTK display unavailable");
+    return;
+  }
+
+  /* Fixed-layout sidebar: populated TOC opens the bar and the entry
+   * actually maps. */
+  GtkWidget *win = gtk_window_new ();
+  gtk_window_set_default_size (GTK_WINDOW (win), 400, 600);
+  FwSidebar *fixed = FW_SIDEBAR (g_object_ref_sink (fw_sidebar_new ()));
+  gtk_window_set_child (GTK_WINDOW (win), GTK_WIDGET (fixed));
+
+  FwTocNode *toc = fw_toc_node_new ("Chapter 1", 0);
+  toc->next = fw_toc_node_new ("Chapter 2", 5);
+  fw_sidebar_set_toc (fixed, toc);
+  fw_toc_node_free (toc);
+
+  gtk_window_present (GTK_WINDOW (win));
+  pump_main (200);
+
+  GtkWidget *content = gtk_widget_get_first_child (GTK_WIDGET (fixed));
+  GtkWidget *bar = gtk_widget_get_first_child (content);
+  GtkWidget *entry = gtk_search_bar_get_child (GTK_SEARCH_BAR (bar));
+  g_assert_nonnull (entry);
+  if (!gtk_widget_get_visible (entry) ||
+      !gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (bar)) ||
+      !gtk_widget_get_mapped (entry))
+    {
+      g_test_fail ();
+      g_test_message ("fixed sidebar: visible=%d mode=%d mapped=%d",
+                      gtk_widget_get_visible (entry),
+                      gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (bar)),
+                      gtk_widget_get_mapped (entry));
+    }
+
+  fw_sidebar_set_toc (fixed, NULL);
+  g_assert_false (gtk_widget_get_visible (entry));
+  g_assert_false (gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (bar)));
+  gtk_window_destroy (GTK_WINDOW (win));
+  g_object_unref (fixed);
+
+  /* Reflow sidebar: same contract, plus the key-capture fallback. */
+  GtkWidget *rwin = gtk_window_new ();
+  gtk_window_set_default_size (GTK_WINDOW (rwin), 400, 600);
+  FwReflowSidebar *reflow =
+    FW_REFLOW_SIDEBAR (g_object_ref_sink (fw_reflow_sidebar_new ()));
+  gtk_window_set_child (GTK_WINDOW (rwin), GTK_WIDGET (reflow));
+
+  GListStore *store = g_list_store_new (FW_TYPE_REFLOW_TOC_ITEM);
+  g_list_store_append (store, fw_reflow_toc_item_new ("One", "s0"));
+  g_list_store_append (store, fw_reflow_toc_item_new ("Two", "s1"));
+  fw_reflow_sidebar_set_toc (reflow, G_LIST_MODEL (store));
+  g_object_unref (store);
+
+  gtk_window_present (GTK_WINDOW (rwin));
+  pump_main (200);
+
+  GtkWidget *rcontent = gtk_widget_get_first_child (GTK_WIDGET (reflow));
+  GtkWidget *rbar = gtk_widget_get_first_child (rcontent);
+  GtkWidget *rentry = gtk_search_bar_get_child (GTK_SEARCH_BAR (rbar));
+  g_assert_nonnull (rentry);
+  if (!gtk_widget_get_visible (rentry) ||
+      !gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (rbar)) ||
+      !gtk_widget_get_mapped (rentry))
+    {
+      g_test_fail ();
+      g_test_message ("reflow sidebar: visible=%d mode=%d mapped=%d",
+                      gtk_widget_get_visible (rentry),
+                      gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (rbar)),
+                      gtk_widget_get_mapped (rentry));
+    }
+  if (gtk_search_bar_get_key_capture_widget (GTK_SEARCH_BAR (rbar)) !=
+      GTK_WIDGET (reflow))
+    {
+      g_test_fail ();
+      g_test_message ("reflow sidebar lost its key-capture widget");
+    }
+
+  fw_reflow_sidebar_set_toc (reflow, NULL);
+  g_assert_false (gtk_widget_get_visible (rentry));
+  g_assert_false (gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (rbar)));
+  gtk_window_destroy (GTK_WINDOW (rwin));
+  g_object_unref (reflow);
+}
+
+/* ── search-count label modes (#39 pin) ──────────────────────────── *
+ *
+ * The reflow branch used to pin a fake ordinal (current = 0) into the
+ * "N of M" formatter, so every reflow search claimed "1 of N" no
+ * matter which match was active. The formatter is extracted into
+ * fw_search_format_label: fixed layout keeps the ordinal, reflow shows
+ * the honest total. */
+
+static void
+test_search_label_format (void)
+{
+  char buf[64];
+
+  /* Reflow: the total only, cycling or not. */
+  fw_search_format_label (buf, sizeof buf, -1, 3, FALSE, FALSE);
+  g_assert_cmpstr (buf, ==, "3");
+  fw_search_format_label (buf, sizeof buf, -1, 3, FALSE, TRUE);
+  g_assert_cmpstr (buf, ==, "3+");
+
+  /* Fixed layout: the real ordinal. */
+  fw_search_format_label (buf, sizeof buf, 1, 5, TRUE, FALSE);
+  g_assert_cmpstr (buf, ==, "2 of 5");
+  fw_search_format_label (buf, sizeof buf, 0, 5, TRUE, TRUE);
+  g_assert_cmpstr (buf, ==, "1 of 5+");
+
+  /* Nothing yet. */
+  fw_search_format_label (buf, sizeof buf, -1, 0, FALSE, TRUE);
+  g_assert_cmpstr (buf, ==, "Searching…");
+  fw_search_format_label (buf, sizeof buf, -1, 0, TRUE, FALSE);
+  g_assert_cmpstr (buf, ==, "");
+
+  /* Wiring pin: the reflow branch in fw-window.c must request no
+   * ordinal, and the fake-ordinal pin must stay gone. */
+  const char *srcdir = g_getenv ("G_TEST_SRCDIR");
+  g_autofree char *path =
+    srcdir && srcdir[0]
+      ? g_build_filename (srcdir, "src", "fw-window.c", NULL)
+      : g_strdup ("src/fw-window.c");
+  g_autofree char *text = NULL;
+  if (!g_file_get_contents (path, &text, NULL, NULL))
+    {
+      g_test_skip ("src/fw-window.c not found (run via meson test)");
+      return;
+    }
+  if (!strstr (text, "has_ordinal = FALSE;"))
+    {
+      g_test_fail ();
+      g_test_message ("the reflow branch must pass has_ordinal = FALSE");
+    }
+  if (strstr (text, "current = count > 0 ? 0 : -1;"))
+    {
+      g_test_fail ();
+      g_test_message ("the fake reflow ordinal returned");
+    }
 }
 
 static void
@@ -797,7 +1093,12 @@ main (int argc, char **argv)
                    test_cache_bytes_cap_wrap);
   g_test_add_func ("/phase20/state-corrupt-entries",
                    test_state_corrupt_entries);
+  g_test_add_func ("/phase20/state-cap-on-save", test_state_cap_on_save);
+  g_test_add_func ("/phase20/state-legacy-view-mode-tolerated",
+                   test_state_legacy_view_mode_tolerated);
   g_test_add_func ("/phase20/sidebar-models-released", test_sidebar_models_released);
+  g_test_add_func ("/phase20/sidebar-filter-revealed", test_sidebar_filter_revealed);
+  g_test_add_func ("/phase20/search-label-format", test_search_label_format);
   int status = g_test_run ();
   teardown ();
   return status;

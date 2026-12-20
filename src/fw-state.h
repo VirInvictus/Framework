@@ -14,7 +14,6 @@ typedef struct {
   double scroll_position;
   double zoom_level;
   char  *zoom_mode;
-  char  *view_mode;
   int    rotation;
   /* WebView-reflow only (EPUB, Phase 17): last reading position as a
    * JSON string `{"anchor":"...","scroll_y":N}` produced by

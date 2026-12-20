@@ -38,6 +38,19 @@ int       fw_search_get_count    (FwSearch   *self);
 int       fw_search_get_current  (FwSearch   *self);
 gboolean  fw_search_is_running   (FwSearch   *self);
 
+/* Format the search-count label shown next to the search entry.
+ * With an ordinal (fixed layout, where the model tracks the active
+ * hit): "2 of 5".  Without one (reflow, where WebKit's find controller
+ * exposes no current-index API): the total only — an honest label, not
+ * a false "1 of 5" pinned to the first match.  `running` appends the
+ * in-progress '+' (or shows "Searching…" when nothing matched yet). */
+void      fw_search_format_label (char      *buf,
+                                  gsize      buf_len,
+                                  int        current,
+                                  int        count,
+                                  gboolean   has_ordinal,
+                                  gboolean   running);
+
 /* Returns the active hit's page, or -1 if none. */
 int       fw_search_get_current_page (FwSearch *self);
 

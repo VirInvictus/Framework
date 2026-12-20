@@ -1181,6 +1181,173 @@ test_publisher_css (void)
   return fail ? 1 : 0;
 }
 
+/* ── EPUB percent-encoded URLs (#40 pin) ──────────────────────────── *
+ *
+ * The OPF/NCX/chapter attribute spelling is URL syntax: href
+ * "Chapter%20Two.xhtml" names the ZIP member "Chapter Two.xhtml".
+ * Manifest keys used to be stored resolved-but-raw while the link
+ * rewriter and stylesheet collector unescaped on their own, so an
+ * escaped chapter dropped silently and the three spellings could
+ * disagree. resolve_zip_path now decodes once, for every caller.
+ *
+ * The fixture mixes plain and escaped spelling, an escaped image, and
+ * a literal '%' in a member name (href-escaped '%25', surviving the
+ * single decode). */
+
+static const char PCT_CONTAINER[] =
+  "<?xml version=\"1.0\"?>\n"
+  "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
+  "  <rootfiles>\n"
+  "    <rootfile full-path=\"OEBPS/content.opf\""
+  " media-type=\"application/oebps-package+xml\"/>\n"
+  "  </rootfiles>\n"
+  "</container>\n";
+
+static const char PCT_OPF[] =
+  "<?xml version=\"1.0\"?>\n"
+  "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\""
+  " unique-identifier=\"uid\">\n"
+  "  <dc:identifier xmlns:dc=\"http://purl.org/dc/elements/1.1/\""
+  " id=\"uid\">pct-uid</dc:identifier>\n"
+  "  <manifest>\n"
+  "    <item id=\"ch1\" href=\"chapter-one.xhtml\""
+  " media-type=\"application/xhtml+xml\"/>\n"
+  "    <item id=\"ch2\" href=\"Chapter%20Two.xhtml\""
+  " media-type=\"application/xhtml+xml\"/>\n"
+  "    <item id=\"imgone\" href=\"img%20one.png\" media-type=\"image/png\"/>\n"
+  "    <item id=\"css\" href=\"pct%25off.css\" media-type=\"text/css\"/>\n"
+  "    <item id=\"ncx\" href=\"toc.ncx\""
+  " media-type=\"application/x-dtbncx+xml\"/>\n"
+  "  </manifest>\n"
+  "  <spine toc=\"ncx\"><itemref idref=\"ch1\"/><itemref idref=\"ch2\"/></spine>\n"
+  "</package>\n";
+
+static const char PCT_NCX[] =
+  "<?xml version=\"1.0\"?>\n"
+  "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n"
+  "  <navMap>\n"
+  "    <navPoint id=\"n1\"><navLabel><text>Two</text></navLabel>"
+      "<content src=\"Chapter%20Two.xhtml#target\"/></navPoint>\n"
+  "  </navMap>\n"
+  "</ncx>\n";
+
+static const char PCT_CH1[] =
+  "<html><head>"
+  "<link rel=\"stylesheet\" href=\"pct%25off.css\"/>"
+  "</head><body>\n"
+  "<img src=\"img%20one.png\" alt=\"one\"/>\n"
+  "<a href=\"Chapter%20Two.xhtml#target\">to two</a>\n"
+  "</body></html>\n";
+
+static const char PCT_CH2[] =
+  "<html><body>\n"
+  "<h1 id=\"target\">Chapter Two marker</h1>\n"
+  "</body></html>\n";
+
+static const char PCT_CSS[] = "p { color: maroon; }\n";
+
+static int
+test_epub_percent_urls (void)
+{
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-pct-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL epub-pct: tmp dir: %s\n",
+             error ? error->message : "(null)");
+    return 1;
+  }
+  g_autofree char *path = g_build_filename (dir, "pct.epub", NULL);
+
+  struct archive *a = archive_write_new ();
+  archive_write_set_format_zip (a);
+  gboolean wrote =
+    archive_write_open_filename (a, path) == ARCHIVE_OK &&
+    zip_add (a, "mimetype", "application/epub+zip") &&
+    zip_add (a, "META-INF/container.xml", PCT_CONTAINER) &&
+    zip_add (a, "OEBPS/content.opf", PCT_OPF) &&
+    zip_add (a, "OEBPS/toc.ncx", PCT_NCX) &&
+    zip_add (a, "OEBPS/chapter-one.xhtml", PCT_CH1) &&
+    zip_add (a, "OEBPS/Chapter Two.xhtml", PCT_CH2) &&
+    zip_add (a, "OEBPS/img one.png", "PNGDATA") &&
+    zip_add (a, "OEBPS/pct%off.css", PCT_CSS);
+  archive_write_free (a);
+  if (!wrote) {
+    fprintf (stderr, "  FAIL epub-pct: could not write fixture zip\n");
+    return 1;
+  }
+
+  int fail = 0;
+  FwReflowDocument *doc = fw_reflow_document_new_for_path (path, &error);
+  char *html = NULL;
+  GHashTable *images = NULL;
+  if (!doc ||
+      !fw_reflow_document_produce_html (doc, "pct", &html, &images, &error)) {
+    fprintf (stderr, "  FAIL epub-pct: open/produce_html: %s\n",
+             error ? error->message : "(null)");
+    fail = 1;
+  } else {
+    /* Both chapters emitted: the escaped manifest href resolved to the
+     * literal member and chapter two is no longer dropped. */
+    fail += pub_check (strstr (html, "id=\"spine-0\"") != NULL,
+                       "chapter one missing");
+    fail += pub_check (strstr (html, "id=\"spine-1\"") != NULL,
+                       "escaped-href chapter two dropped");
+    fail += pub_check (strstr (html, "Chapter Two marker") != NULL,
+                       "chapter two content missing");
+
+    /* The inline link and the NCX target both reach chapter two's
+     * DOM anchor. */
+    fail += pub_check (strstr (html, "href=\"#s1-target\"") != NULL,
+                       "escaped cross-file fragment not rewritten");
+    GListModel *toc = fw_reflow_document_get_toc (doc);
+    if (toc && g_list_model_get_n_items (toc) == 1) {
+      FwReflowTocItem *i0 = g_list_model_get_item (toc, 0);
+      fail += pub_check (
+        g_strcmp0 (fw_reflow_toc_item_get_anchor_id (i0),
+                   "s1-target") == 0,
+        "escaped NCX target not translated");
+      g_object_unref (i0);
+    } else {
+      fail += pub_check (FALSE, "TOC missing or wrong size");
+    }
+
+    /* Escaped image source resolved to the manifest id. */
+    if (pub_check (images && g_hash_table_size (images) == 1,
+                   "escaped image not mapped to its manifest id") == 0) {
+      GList *keys = g_hash_table_get_keys (images);
+      fail += pub_check (
+        g_strcmp0 (keys->data, "imgone") == 0,
+        "wrong image id in the image table");
+      g_list_free (keys);
+    } else {
+      fail += 1;
+    }
+
+    /* Literal '%' member: the href-escaped '%25' survives the single
+     * decode and the stylesheet is served by its decoded path. */
+    GHashTable *res = fw_reflow_document_get_resources (doc);
+    GBytes *css = res ? g_hash_table_lookup (res, "OEBPS/pct%off.css")
+                      : NULL;
+    fail += pub_check (css != NULL,
+                       "literal-percent stylesheet missing from resources");
+    /* The stitched <link> URI-encodes the path: the literal '%' of the
+     * member name re-encodes to '%25' in the /res/ URI. */
+    fail += pub_check (
+      count_occurrences (html, "res/OEBPS/pct%25off.css") == 1,
+      "literal-percent stylesheet link missing or not deduped");
+  }
+  g_free (html);
+  if (images) g_hash_table_unref (images);
+  if (doc) g_object_unref (doc);
+  if (fail > 0)
+    fprintf (stderr, "  epub percent-URLs (synthetic): FAIL\n");
+  else
+    printf ("  epub percent-URLs (synthetic): ok\n");
+  (void) g_unlink (path);
+  (void) g_rmdir (dir);
+  return fail;
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1221,6 +1388,9 @@ main (int argc, char **argv)
   processed++;
 
   failures += test_publisher_css ();
+  processed++;
+
+  failures += test_epub_percent_urls ();
   processed++;
 
   printf ("done: processed=%d failures=%d\n", processed, failures);

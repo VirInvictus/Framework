@@ -447,28 +447,26 @@ update_search_count_label (FwWindow *self)
 
   int count, current;
   gboolean running = FALSE;
+  gboolean has_ordinal;
   if (self->reflow_doc != NULL && self->webview) {
-    /* WebKit's find controller doesn't expose a current-index API; we
-     * report only the total.  The header still updates as the user
-     * cycles through matches via WebKit's own visual selection. */
-    count   = (int) fw_webview_get_hit_count (self->webview);
-    current = count > 0 ? 0 : -1;
+    /* WebKit's find controller doesn't expose a current-index API; the
+     * label reports only the total.  The header still updates as the
+     * user cycles through matches via WebKit's own visual selection. */
+    count       = (int) fw_webview_get_hit_count (self->webview);
+    current     = -1;
+    has_ordinal = FALSE;
   } else if (self->search) {
-    count   = fw_search_get_count (self->search);
-    current = fw_search_get_current (self->search);
-    running = fw_search_is_running (self->search);
+    count       = fw_search_get_count (self->search);
+    current     = fw_search_get_current (self->search);
+    running     = fw_search_is_running (self->search);
+    has_ordinal = TRUE;
   } else {
     return;
   }
 
   char buf[64];
-  if (count == 0)
-    g_snprintf (buf, sizeof buf, "%s", running ? "Searching…" : "");
-  else
-    g_snprintf (buf, sizeof buf, "%d of %d%s",
-                current >= 0 ? current + 1 : 0,
-                count,
-                running ? "+" : "");
+  fw_search_format_label (buf, sizeof buf, current, count,
+                          has_ordinal, running);
 
   gtk_label_set_text (self->search_count_label, buf);
   gtk_widget_set_sensitive (GTK_WIDGET (self->search_prev_button), count > 0);
@@ -3067,7 +3065,6 @@ fw_window_save_state (FwWindow *self)
       .scroll_position = 0,
       .zoom_level      = 1.0,
       .zoom_mode       = (char *) "webview",
-      .view_mode       = (char *) "webview",
       .rotation        = 0,
       .webview_pos     = (char *) pos,
     };
@@ -3099,7 +3096,6 @@ fw_window_save_state (FwWindow *self)
     .zoom_mode       = self->fit_page_active  ? (char *) "fit-page"
                      : self->fit_width_active ? (char *) "fit-width"
                                               : (char *) "manual",
-    .view_mode       = (char *) "continuous",
     .rotation        = self->rotation,
   };
 

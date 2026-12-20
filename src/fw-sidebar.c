@@ -337,6 +337,10 @@ on_sidebar_filter_stop (GtkSearchEntry *entry G_GNUC_UNUSED,
   FwSidebar *self = FW_SIDEBAR (user_data);
   gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
   sidebar_apply_filter (self);
+  /* GtkSearchBar's own stop-search handler closed the bar; Escape here
+     means "clear the filter", not "hide the entry while the sidebar is
+     open". Reopen it to keep the F9 contract. */
+  gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
   return FALSE;   /* let the event keep propagating */
 }
 
@@ -354,6 +358,11 @@ fw_sidebar_set_toc (FwSidebar *self, const FwTocNode *toc)
     g_list_store_remove_all (self->root_store);
     gtk_widget_set_visible (GTK_WIDGET (self->content),     FALSE);
     gtk_widget_set_visible (GTK_WIDGET (self->placeholder), TRUE);
+    /* Reset the entry too: a populated TOC may have preceded this one,
+       and "the filter is hidden without an outline" means the entry's
+       own visible flag, not just its hidden container. */
+    gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), FALSE);
+    gtk_search_bar_set_search_mode (self->filter_bar, FALSE);
     return;
   }
 
@@ -361,7 +370,10 @@ fw_sidebar_set_toc (FwSidebar *self, const FwTocNode *toc)
   sidebar_apply_filter (self);
 
   /* The filter entry is the point of the feature: show it whenever a
-     TOC exists; documents without one keep the clean placeholder. */
+     TOC exists; documents without one keep the clean placeholder.
+     The bar must also be IN search mode — an entry inside a closed
+     GtkSearchBar stays unmapped however visible it is (#42). */
+  gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
   gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), TRUE);
   gtk_widget_set_visible (GTK_WIDGET (self->content),      TRUE);
   gtk_widget_set_visible (GTK_WIDGET (self->placeholder),  FALSE);
