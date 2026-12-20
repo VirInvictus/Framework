@@ -123,11 +123,55 @@ fw_state_load (const char *path)
   state->scroll_position = json_object_get_double_member_with_default (entry, "scroll_position", 0.0);
   state->zoom_level      = json_object_get_double_member_with_default (entry, "zoom_level", 1.0);
   state->zoom_mode       = g_strdup (json_object_get_string_member_with_default (entry, "zoom_mode", "fit-width"));
-  state->view_mode       = g_strdup (json_object_get_string_member_with_default (entry, "view_mode", "continuous"));
   state->rotation        = (int) json_object_get_int_member_with_default (entry, "rotation", 0);
   state->webview_pos     = g_strdup (json_object_get_string_member_with_default (entry, "webview_pos", NULL));
 
   return state;
+}
+
+/* LRU eviction shared by prune and save: keep at most MAX_ENTRIES,
+ * drop the oldest by `last_opened` timestamp. The age-based pass in
+ * prune already removed anything older than 90 days; this catches the
+ * "user opens many documents recently" case in both directions — a
+ * fresh start and a single long session that keeps saving past the
+ * documented cap. Returns TRUE when something was dropped. */
+static gboolean
+evict_over_cap (JsonObject *obj)
+{
+  GList *members = json_object_get_members (obj);
+  guint count = g_list_length (members);
+  g_list_free (members);
+  if (count <= MAX_ENTRIES)
+    return FALSE;
+
+  GArray *entries = g_array_sized_new (FALSE, FALSE, sizeof (LruEntry),
+                                       count);
+  for (GList *l = json_object_get_members (obj); l; l = l->next) {
+    const char *key = l->data;
+    JsonObject *e = entry_or_null (obj, key);
+    const char *ts = e
+      ? json_object_get_string_member_with_default (e, "last_opened", NULL)
+      : NULL;
+    LruEntry slot = { .key = key, .ts_us = 0 };
+    if (ts) {
+      g_autoptr (GDateTime) dt = g_date_time_new_from_iso8601 (ts, NULL);
+      if (dt) slot.ts_us = g_date_time_to_unix_usec (dt);
+    }
+    g_array_append_val (entries, slot);
+  }
+
+  /* Sort ascending by timestamp — oldest first; drop the front until
+   * we're at the cap. */
+  g_array_sort (entries, lru_entry_compare);
+
+  guint to_drop = entries->len - MAX_ENTRIES;
+  for (guint i = 0; i < to_drop; i++) {
+    LruEntry *e = &g_array_index (entries, LruEntry, i);
+    json_object_remove_member (obj, e->key);
+  }
+
+  g_array_unref (entries);
+  return to_drop > 0;
 }
 
 void
@@ -143,7 +187,6 @@ fw_state_save (const char *path, const FwDocumentState *state)
   json_object_set_double_member (entry, "scroll_position", state->scroll_position);
   json_object_set_double_member (entry, "zoom_level", state->zoom_level);
   json_object_set_string_member (entry, "zoom_mode", state->zoom_mode ? state->zoom_mode : "fit-width");
-  json_object_set_string_member (entry, "view_mode", state->view_mode ? state->view_mode : "continuous");
   json_object_set_int_member (entry, "rotation", state->rotation);
   if (state->webview_pos)
     json_object_set_string_member (entry, "webview_pos", state->webview_pos);
@@ -153,6 +196,12 @@ fw_state_save (const char *path, const FwDocumentState *state)
   json_object_set_string_member (entry, "last_opened", timestamp);
 
   json_object_set_object_member (obj, path, entry);
+
+  /* The bound is enforced on the in-memory object as part of saving:
+   * pruning only at startup let a single session write entries past
+   * the cap and pay the growing serialization cost of every save
+   * after it. Replacing an existing entry never crosses the cap. */
+  evict_over_cap (obj);
 
   save_root (root);
 }
@@ -164,7 +213,6 @@ fw_state_prune (void)
   JsonObject *obj = json_node_get_object (root);
 
   GList *members = json_object_get_members (obj);
-  guint count = g_list_length (members);
   gboolean changed = FALSE;
 
   g_autoptr (GDateTime) now = g_date_time_new_now_utc ();
@@ -201,53 +249,14 @@ fw_state_prune (void)
 
   for (GList *l = to_remove; l; l = l->next) {
     json_object_remove_member (obj, (const char *) l->data);
-    count--;
     changed = TRUE;
   }
 
   g_list_free (to_remove);
   g_list_free (members);
 
-  /* LRU eviction — keep at most MAX_ENTRIES, drop the oldest by
-   * `last_opened` timestamp. The age-based pass above already removed
-   * anything older than 90 days; this catches the "user opens many
-   * documents recently" case where the file would otherwise grow without
-   * bound. Re-fetch members because the removals above invalidated the
-   * earlier list. */
-  if (count > MAX_ENTRIES) {
-    GList *current = json_object_get_members (obj);
-    GArray *entries = g_array_sized_new (FALSE, FALSE, sizeof (LruEntry),
-                                          count);
-
-    for (GList *l = current; l; l = l->next) {
-      const char *key = l->data;
-      JsonObject *e = entry_or_null (obj, key);
-      const char *ts = e
-        ? json_object_get_string_member_with_default (e,
-            "last_opened", NULL)
-        : NULL;
-      LruEntry slot = { .key = key, .ts_us = 0 };
-      if (ts) {
-        g_autoptr (GDateTime) dt = g_date_time_new_from_iso8601 (ts, NULL);
-        if (dt) slot.ts_us = g_date_time_to_unix_usec (dt);
-      }
-      g_array_append_val (entries, slot);
-    }
-
-    /* Sort ascending by timestamp — oldest first; drop the front
-     * until we're at the cap. */
-    g_array_sort (entries, lru_entry_compare);
-
-    guint to_drop = entries->len - MAX_ENTRIES;
-    for (guint i = 0; i < to_drop; i++) {
-      LruEntry *e = &g_array_index (entries, LruEntry, i);
-      json_object_remove_member (obj, e->key);
-      changed = TRUE;
-    }
-
-    g_array_unref (entries);
-    g_list_free (current);
-  }
+  if (evict_over_cap (obj))
+    changed = TRUE;
 
   if (changed)
     save_root (root);
@@ -259,7 +268,6 @@ fw_document_state_free (FwDocumentState *state)
   if (!state)
     return;
   g_free (state->zoom_mode);
-  g_free (state->view_mode);
   g_free (state->webview_pos);
   g_free (state);
 }

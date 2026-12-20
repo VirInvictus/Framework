@@ -67,7 +67,7 @@ jobs:
         run: meson compile -C builddir
 
       - name: meson test (regress targets + stress-reflow; corpus stays gitignored)
-        run: meson test -C builddir regress-phase20 regress-final-audit regress-webview-anchor stress-reflow
+        run: meson test -C builddir regress-phase20 regress-final-audit regress-webview-anchor regress-selftest stress-reflow
 
       # A direct native install must leave a compiled schema cache in its
       # prefix (gnome.post_install), or the binary aborts on its first

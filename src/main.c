@@ -42,7 +42,12 @@ static int
 run_self_test (const char *path)
 {
   fw_debug_init ();
-  gtk_init ();
+  /* The probe is deliberately widget-free, and everything it touches
+   * (FwDocument, FwCache, GdkTexture) works without a display — so a
+   * failed display connection must not abort the smoke gate; only
+   * GTK-side widgetry would. Headless CI is the primary caller. */
+  if (!gtk_init_check ())
+    fprintf (stderr, "self-test: no display available; running headless\n");
 
   fprintf (stderr, "self-test: opening %s\n", path);
 

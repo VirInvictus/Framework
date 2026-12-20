@@ -150,6 +150,27 @@ test('regress-phase20',
   is_parallel: false,
 )
 
+# Headless smoke gate (2026-12-20): --self-test is documented as
+# display-free but used to abort on gtk_init() before opening the
+# document. This net generates a one-page PDF, runs the real binary
+# with the display environment stripped, and asserts the pass and
+# missing-file exits. Corpus-free; runs everywhere.
+regress_selftest = executable(
+  'regress-selftest',
+  'regress-selftest.c',
+  dependencies: framework_lib_dep,
+  install: false,
+)
+
+test('regress-selftest',
+  regress_selftest,
+  env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
+        'G_TEST_BUILDDIR=' + meson.project_build_root(),
+        'FW_TEST_BIN=' + meson.project_build_root() / 'src' / 'framework'],
+  timeout: 60,
+  protocol: 'exitcode',
+)
+
 # Final-audit regression net (2026-09-13): the HIGH fixes and the
 # memory-safety family, each pinned against a synthetic document. No
 # corpus needed; runs anywhere.

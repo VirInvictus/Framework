@@ -170,26 +170,40 @@ read_zip_entries (FwReflowDocumentEpub *self,
 
 /* ── Path resolution within the ZIP ───────────────────────────────── */
 
-/* Resolve `ref` (which may be relative) against `base_dir` (which is
- * either empty or ends with '/') and normalize ./ and ../ segments.
- * Always returns a forward-slash path with no leading slash. */
+/* Resolve `ref` (which may be relative, and whose href spelling is a
+ * URL) against `base_dir` (which is either empty or ends with '/') and
+ * normalize ./ and ../ segments.  Always returns a forward-slash path
+ * with no leading slash.
+ *
+ * This is the ONE place a local EPUB URL becomes a ZIP member name:
+ * percent-escapes decode here ("Chapter%20Two.xhtml" names the member
+ * "Chapter Two.xhtml", per the EPUB 3 OCF URL rules), once, for every
+ * caller.  Manifest keys, NCX/nav targets, image sources, stylesheet
+ * links, and chapter hrefs all resolve through this function; the
+ * link rewriter and stylesheet collector used to unescape on their
+ * own, disagreeing with manifest keys resolved raw (#40).  A literal
+ * '%' in a member name is encoded '%'25 in a conforming href and
+ * survives the single decode. */
 static char *
 resolve_zip_path (const char *base_dir, const char *ref)
 {
   if (!ref || !*ref)
     return g_strdup ("");
 
-  /* Drop fragment if any. */
+  /* Drop fragment if any — before decoding, since a fragment
+   * separator may itself be spelled %23. */
   const char *frag = strchr (ref, '#');
   g_autofree char *clean_ref = frag ? g_strndup (ref, frag - ref) : g_strdup (ref);
+  g_autofree char *decoded = g_uri_unescape_string (clean_ref, NULL);
+  const char *path_ref = decoded ? decoded : clean_ref;
 
   /* Absolute reference (starts with /) — drop the leading slash. */
-  if (clean_ref[0] == '/')
-    return g_strdup (clean_ref + 1);
+  if (path_ref[0] == '/')
+    return g_strdup (path_ref + 1);
 
   g_autofree char *combined =
-    base_dir && *base_dir ? g_strconcat (base_dir, clean_ref, NULL)
-                          : g_strdup (clean_ref);
+    base_dir && *base_dir ? g_strconcat (base_dir, path_ref, NULL)
+                          : g_strdup (path_ref);
 
   /* Normalize: split on '/', resolve . and .., rejoin. */
   GPtrArray *parts = g_ptr_array_new ();
@@ -1282,9 +1296,10 @@ epub_rewrite_href (xmlNodePtr n, EpubLinkCtx *lc)
   } else if (*h) {
     const char *frag = strchr (h, '#');
     g_autofree char *base = frag ? g_strndup (h, frag - h) : g_strdup (h);
-    g_autofree char *unesc = g_uri_unescape_string (base, NULL);
+    /* resolve_zip_path decodes; a second unescape here would double-
+     * decode an href that encodes a literal '%' (#40). */
     g_autofree char *resolved =
-      resolve_zip_path (lc->chapter_dir, unesc ? unesc : base);
+      resolve_zip_path (lc->chapter_dir, base);
     gpointer v = g_hash_table_lookup (lc->spine_index, resolved);
     if (v) {
       guint m = GPOINTER_TO_UINT (v) - 1;
@@ -1358,10 +1373,9 @@ epub_collect_css (xmlNodePtr node, EpubCssCtx *cc)
       xmlChar *href = xmlGetProp (n, BAD_CAST "href");
       if (rel && href && *href &&
           g_ascii_strcasecmp ((const char *) rel, "stylesheet") == 0) {
-        g_autofree char *unesc =
-          g_uri_unescape_string ((const char *) href, NULL);
+        /* resolve_zip_path decodes; no second unescape here (#40). */
         char *resolved = resolve_zip_path (cc->chapter_dir,
-                                           unesc ? unesc : (const char *) href);
+                                           (const char *) href);
         if (resolved && *resolved &&
             !g_hash_table_contains (cc->seen, resolved)) {
           g_hash_table_add (cc->seen, g_strdup (resolved));
