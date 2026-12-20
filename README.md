@@ -187,6 +187,8 @@ meson setup builddir
 meson compile -C builddir
 ```
 
+Dev runs need the schema compiled in-tree, which the build does for you: run the binary with `GSETTINGS_SCHEMA_DIR=builddir/data`, or `meson devenv -C builddir` for a subshell with it set. A native install (`meson install`) compiles the schema cache into the prefix itself via a post-install step, so an installed binary launches with no environment overrides; DESTDIR-staged installs (distro packaging) skip post-install scripts by design and compile their own cache.
+
 ### Flatpak (sandboxed)
 
 A Flatpak manifest at the project root builds Framework against `org.gnome.Platform//50` with bundled MuPDF and DjVuLibre. Install locally with:

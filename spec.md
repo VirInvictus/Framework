@@ -454,7 +454,7 @@ Stored in `$XDG_DATA_HOME/framework/state.json` (typically `~/.local/share/frame
     "zoom_mode": "fit-width",
     "view_mode": "continuous",
     "rotation": 0,
-    "webview_pos": "{\"anchor\":\"s3-ch1\",\"scroll_y\":512,\"frac\":0.41}",
+    "webview_pos": "{\"anchor\":\"s3-ch1\",\"scroll_y\":512,\"frac\":0.41,\"doc_height\":8200}",
     "last_opened": "2026-04-06T12:00:00Z"
   }
 }

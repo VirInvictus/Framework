@@ -12,6 +12,11 @@
 
 #include <gtk/gtk.h>
 
+/* Forward declaration so this header stays webkit-header-light; the
+ * inner-view accessor below names the type.  Identical to WebKit's own
+ * typedef, which is legal to repeat in C11+. */
+typedef struct _WebKitWebView WebKitWebView;
+
 G_BEGIN_DECLS
 
 #define FW_TYPE_WEBVIEW (fw_webview_get_type ())
@@ -19,6 +24,11 @@ G_BEGIN_DECLS
 G_DECLARE_FINAL_TYPE (FwWebView, fw_webview, FW, WEBVIEW, GtkWidget)
 
 GtkWidget *fw_webview_new                (void);
+
+/* The inner WebKitWebView (unowned).  Exists so the stress suite and
+ * future tooling can run page-side JavaScript through the same view the
+ * reader drives; application code stays on the fw_ wrappers. */
+WebKitWebView *fw_webview_get_web_view   (FwWebView    *self);
 
 /* Load an HTML document plus the lookup tables the framework-img:
  * scheme resolves against.  `images` is GHashTable<gchar* image_id,
@@ -48,6 +58,12 @@ void       fw_webview_scroll_to_anchor   (FwWebView    *self,
  * window.scrollBy call. */
 void       fw_webview_scroll_by_page     (FwWebView    *self,
                                           int           dir);
+
+/* Jump to the very start of the document (Home/Ctrl+Home in reflow
+ * mode).  Absolute document start, not a spine anchor: several emitters
+ * (TXT/Markdown/FB2) carry no spine-0 id, and for EPUB the start is the
+ * cover, which precedes the first spine section. */
+void       fw_webview_scroll_to_start    (FwWebView    *self);
 
 /* Jump to the very end of the document (End key in reflow mode). */
 void       fw_webview_scroll_to_end      (FwWebView    *self);

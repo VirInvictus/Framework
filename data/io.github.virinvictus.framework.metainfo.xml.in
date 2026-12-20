@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.0.12" date="2026-12-20">
+      <description>
+        <p>Reopening an ebook restores the exact saved position instead of jumping to the next chapter, Home works in every reflow format, a fresh native install launches without extra steps, and the Flatpak bundles a DjVuLibre with the 2025 MMR decoder security fix.</p>
+      </description>
+    </release>
     <release version="1.0.11" date="2026-12-18">
       <description>
         <p>Both table-of-contents sidebars gain a live filter, reflow mode catches up on Properties, End, copy, and keyboard parity, and the sandbox denies network access at the syscall boundary on newer kernels.</p>
