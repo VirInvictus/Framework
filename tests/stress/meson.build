@@ -144,11 +144,34 @@ regress_phase20 = executable(
 test('regress-phase20',
   regress_phase20,
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
-        'G_TEST_BUILDDIR=' + meson.project_build_root(),
-        # The window-seam test constructs an FwWindow, which reads the
-        # app GSettings schema from the in-tree compiled cache.
-        'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'],
+        'G_TEST_BUILDDIR=' + meson.project_build_root()],
   timeout: 60,
+  protocol: 'exitcode',
+  is_parallel: false,
+)
+
+# Window action seams (#45 #47 #50): print/reload enabled state
+# across the open transitions and the auto-reload watch recovery,
+# driven through real FwWindow instances. The reflow half needs a
+# WebKit-capable display with a keyboard seat; it runs on desktop
+# sessions and seat-capable harnesses, NOT in CI's Xvfb job (WebKit
+# crashes inside the Actions docker container even with a seat —
+# tracked for a future container fix).
+regress_window_seams = executable(
+  'regress-window-seams',
+  'regress-window-seams.c',
+  dependencies: framework_lib_dep,
+  install: false,
+)
+
+test('regress-window-seams',
+  regress_window_seams,
+  env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
+        'G_TEST_BUILDDIR=' + meson.project_build_root(),
+        # FwWindow reads the app GSettings schema from the in-tree
+        # compiled cache.
+        'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'],
+  timeout: 180,
   protocol: 'exitcode',
   is_parallel: false,
 )

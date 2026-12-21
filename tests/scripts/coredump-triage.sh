@@ -110,7 +110,7 @@ awk '
 # Touch the empty files so the layout is consistent across runs.
 : > "$OUT_DIR/cache-state.txt"
 echo "(cache-state.txt is intentionally a placeholder — the gdb -ex"      >> "$OUT_DIR/cache-state.txt"
-echo "pretty-printer for FwCache is roadmap Phase 12.4 follow-up work."   >> "$OUT_DIR/cache-state.txt"
+echo "pretty-printer for FwCache is roadmap Phase 21 rank-20 work."      >> "$OUT_DIR/cache-state.txt"
 echo "For now, attach manually with 'coredumpctl debug' and inspect a"     >> "$OUT_DIR/cache-state.txt"
 echo "specific FwCache pointer from the bt with 'p *(FwCache*)<addr>'.)"   >> "$OUT_DIR/cache-state.txt"
 

@@ -38,9 +38,12 @@ filenames just have to match. Missing samples are skipped with
 - `stress-reflow` skips its three corpus samples and still runs its
   synthetic sections (scrub, TXT/FB2 formats, extraction caps, URI/CSS
   policy, negative paths), which is why CI runs it;
-- CI runs the three corpus-free regress targets (`regress-phase20`,
-  `regress-final-audit`, `regress-webview-anchor`) plus
-  `stress-reflow`.
+- CI runs the corpus-free subset (`regress-phase20`,
+  `regress-final-audit`, `regress-webview-anchor`, `regress-selftest`,
+  `stress-reflow`) in the required-check job, and the display-optional
+  nets' GTK/WebKit cases again under Xvfb in the `display-backed net
+  (Xvfb)` job (`regress-window-seams` stays out of that job; see
+  above).
 
 To use a corpus elsewhere on disk (for example your full library, for a
 heavier memory-pressure soak), set `FW_TEST_CORPUS_ROOT` to a directory
@@ -60,37 +63,96 @@ meson compile -C builddir
 meson test -C builddir
 ```
 
-Registered tests: `stress-scrub`, `stress-zoom-storm`,
-`stress-search-cache`, `stress-multidoc`, `stress-corpus-soak`,
-`stress-reflow`, `regress-phase20` (pins the Phase 20 fixes: CBR
-cancel-generation semantics, the search-indicator clear, and the
-ComicInfo paths, against synthetic comic archives. It also covers search
-cancellation, comic probe cancellation, the v1.0.7 byte-cap slot trim
-under a 2 MB cap on a hand-written 600x600 PNG comic, and the v1.0.8
-fw-state corrupt-entry guards. The redraw, sidebar teardown, and
-byte-cap checks need a GTK display and are skipped without one; the
-state checks isolate XDG_DATA_HOME and run everywhere),
-`regress-final-audit` (pins the 2026-09-13 final-audit fixes and their
-tracker follow-up: the PDF metadata clamp, the DjVu lock discipline,
-the MOBI INDX zero-length guard, and the MOBI INDX fixed-count guard
-(issue #3, v1.0.3); builds synthetic documents, and skips the DjVu
-case when the corpus file is absent), and `regress-webview-anchor`
-(pins the reading-position restore policy: source inspection plus a
-real-WebKit integration net that runs when a display is available and
-skips cleanly without one) and `regress-selftest` (spawns the real
-binary with `--self-test`, display variables stripped, against a
-generated one-page PDF: valid input passes, a missing file exits 1).
-The
-benchmarks (`bench-render`, `bench-startup`,
-`bench-cache-hit-rate`) are built but not registered; invoke them
-directly.
+### Registered Meson test names
 
-`stress-reflow` covers the reflow pipeline (the EPUB/MOBI/AZW3/FB2/TXT/MD
-backends and the search core) at the document layer: parsing,
-`produce_html` output, and content scrubbing. Presentation (pagination,
-highlight rendering, themes, typography) happens inside the
-`WebKitWebView` (`fw-webview.c`), so it is verified by running the app
-rather than in the headless suite.
+These are the names `meson test` knows (check with
+`meson test -C builddir --list`). The *executable* names under
+`builddir/tests/stress/` differ from the registered names for the
+corpus-driven trio: the executables are `stress-scrub`,
+`stress-zoom-storm`, and `stress-search-cache`, but the registered test
+names append the canonical corpus sample
+(`stress-scrub-effective-java`, `stress-zoom-storm-effective-java`,
+`stress-search-cache-effective-java`). Targeting one by its executable
+name fails with "test name does not match any test":
+
+```sh
+# One stress target (registered name). The five corpus-driven targets
+# (the scrub/zoom/search trio plus multidoc and corpus-soak) call
+# gtk_init(): they need a GTK display (real session, Xvfb) as well as
+# the corpus sample:
+meson test -C builddir stress-scrub-effective-java
+
+# Corpus-free subset (what CI's required check runs; runs anywhere):
+meson test -C builddir regress-phase20 regress-final-audit \
+    regress-webview-anchor regress-selftest stress-reflow
+
+# The full suite (everything registered; corpus + display needed for
+# the five targets above):
+meson test -C builddir
+```
+
+Display requirements, next to each name:
+
+- **Corpus + GTK display** (`gtk_init()` hard-fails without a
+  display): `stress-scrub-effective-java`,
+  `stress-zoom-storm-effective-java`,
+  `stress-search-cache-effective-java`, `stress-multidoc`,
+  `stress-corpus-soak`.
+- **Corpus-free, display-optional** — `stress-reflow` (runs
+  everywhere; its corpus samples skip cleanly when absent),
+  `regress-final-audit` (synthetic documents; skips the DjVu case
+  without the corpus file), `regress-selftest` (strips the display
+  variables itself and spawns the real binary headless).
+- **Corpus-free, display-optional with two display caveats** —
+  `regress-phase20` and `regress-webview-anchor` run their source-pin
+  and non-display cases everywhere; the GTK/WebKit cases run when a
+  display exists and skip cleanly without one. GTK's Vulkan renderer
+  aborts on a headless Wayland compositor, so run those there with
+  `GSK_RENDERER=cairo`; and WebKit's modifier-key query needs a
+  display with an actual keyboard seat (Xvfb and real sessions have
+  one; headless Wayland compositors do not — the window-seam case
+  skips its reflow half without one). CI runs the GTK/WebKit cases
+  under Xvfb in the `display-backed net (Xvfb)` job, where a missing
+  display is a failed precondition instead of a green skip.
+
+### What each registered net pins
+
+- `stress-scrub-effective-java` / `stress-zoom-storm-effective-java` /
+  `stress-search-cache-effective-java`: the corpus trio (render
+  lifecycle, zoom-storm eviction under the byte cap, search cache).
+- `stress-multidoc` / `stress-corpus-soak`: corpus walking (multi-doc
+  open churn; memory-pressure soak under the RSS cap).
+- `stress-reflow`: the reflow pipeline (EPUB/MOBI/AZW3/FB2/TXT/MD
+  backends, percent-URL handling, format routing, extraction caps,
+  URI/CSS policy, scrubbing) at the document layer. Presentation
+  (pagination, highlight rendering, themes, typography) happens inside
+  the `WebKitWebView` (`fw-webview.c`) and is verified by running the
+  app rather than here.
+- `regress-phase20`: CBR cancel-generation semantics, the
+  search-indicator clear, ComicInfo paths, search and comic-probe
+  cancellation, the v1.0.7 byte-cap slot trim, the fw-state corrupt-
+  entry guards, the on-save cap and legacy-key tolerance, the sidebar
+  filter reveal, and the search-label format. The state checks isolate
+  `XDG_DATA_HOME`; the redraw/sidebar checks need a display and skip
+  without one.
+- `regress-window-seams`: print/reload enabled state across the open
+  transitions and the auto-reload watch recovery, through real
+  `FwWindow` instances (fixed-layout half runs under any GTK display;
+  the reflow half needs a WebKit-capable display with a keyboard seat
+  and skips on seatless ones). Not in CI's Xvfb job: WebKit crashes
+  inside the Actions docker container; run it on a desktop session.
+- `regress-final-audit`: the 2026-09-13 final-audit fixes and their
+  tracker follow-up (PDF metadata clamp, DjVu lock discipline, MOBI
+  INDX zero-length and fixed-count guards).
+- `regress-webview-anchor`: the reading-position restore policy —
+  source inspection plus a real-WebKit integration net (anchor pick,
+  three restore routes, vanished-anchor fallback, reflow Home).
+- `regress-selftest`: the headless smoke gate (`--self-test`): valid
+  input passes, a missing file exits 1, with display variables
+  stripped.
+
+The benchmarks (`bench-render`, `bench-startup`, `bench-cache-hit-rate`)
+are built but not registered; invoke them directly.
 
 ## Sanitizers
 

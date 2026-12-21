@@ -2,6 +2,19 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.15 (2026-12-20): Document reality: CI display runs, test names, sandbox scope, and the Flathub checklist
+
+### Added
+
+* **CI runs the display-dependent GTK/WebKit cases under Xvfb.** The corpus-free job skipped the three display-gated Phase 20 cases and, since then, the WebKit position-restore net, and their skip status was buried inside a green exit code. A second job builds the harness, starts Xvfb, gates the job on a genuinely usable display (a missing display fails the job as a precondition, never a green skip), and runs `regress-phase20` + `regress-webview-anchor` verbosely so every case result lands in the CI log. The supported headless developer run is unchanged. Xvfb is the harness on purpose: GDK's X11 backend always exposes a keyboard seat, which WebKit's modifier-key query requires — a headless Wayland compositor has none and WebKit aborts on it (#41).
+
+### Changed
+
+* **The sandbox wording says what it denies.** README called the Landlock layer a "Kernel-Level Network Deny" and the AppStream release text said it "denies network access"; it denies TCP bind and connect (ABI 4+, Linux 6.7+; thread sync from ABI 8+), not arbitrary networking — Wayland, D-Bus, and AF_UNIX are unaffected, and the Flatpak install method's network absence is a separate permission boundary, now labeled as such. The technical guidance in AGENTS.md gained the full scope (TSYNC inheritance, the flags=0 retry, `FW_NO_LANDLOCK=1`). The v1.0.11 patchnotes record stays as written (#54).
+* **The stress-suite docs name real registered test targets.** tests/README offered executable names as Meson test names (`stress-scrub` is not a registered name; the registered names append the corpus sample, and targeting the executable name fails). The section now shows copy-pasteable invocations for the full suite, one target, and the corpus-free subset, with each target's corpus and display requirements spelled out — including the two real display caveats (Vulkan on headless Wayland, WebKit's keyboard-seat query) and the new Xvfb CI job (#44).
+* **Roadmap Phase 12 collapsed to its shipped record.** Four dense implementation sections from 2026-09 (old corpus counts, benchmark timings, a manifest layout that has since changed) are now one shipped paragraph pointing at tests/README and the patchnotes for commands and chronology; the three still-open tooling items stay visible once in Phase 21 rank 20, and the coredump helper's output pointer now names that rank (#55).
+* **The Flathub checklist states its actual progress.** The old text read as if the Flathub repository existed ("the Flathub repo carries its copy") while step 3 said to create it, and called `flatpak-builder --show-manifest` a full build. The checklist now separates validation (done), local build (done, reproducible), and submission (not started, no repo exists), keeps the app-specific checks, links upstream for the generic mechanics, and names the real dependency-pin state (MuPDF 1.28.2, DjVuLibre 3.5.30 with its advisory disposition) (#43).
+
 ## v1.0.14 (2026-12-20): Give format routing one source and make window actions honest
 
 ### Changed

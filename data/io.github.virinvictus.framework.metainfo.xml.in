@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.0.15" date="2026-12-20">
+      <description>
+        <p>CI now runs the display-dependent test cases under Xvfb, the documentation matches what the sandbox actually denies (TCP bind and connect, not all networking), the stress-suite guide names real test targets with their requirements, and the Flathub checklist states its actual progress.</p>
+      </description>
+    </release>
     <release version="1.0.14" date="2026-12-20">
       <description>
         <p>A compile that briefly leaves the file unreadable no longer kills auto-reload: the watch survives and the next valid write reopens. Format routing has one internal source, Print is honestly disabled where it cannot run, and a manual Reload action joins the menu.</p>
@@ -118,7 +123,7 @@
     </release>
     <release version="1.0.11" date="2026-12-18">
       <description>
-        <p>Both table-of-contents sidebars gain a live filter, reflow mode catches up on Properties, End, copy, and keyboard parity, and the sandbox denies network access at the syscall boundary on newer kernels.</p>
+        <p>Both table-of-contents sidebars gain a live filter, reflow mode catches up on Properties, End, copy, and keyboard parity, and the sandbox denies TCP bind and connect at the syscall boundary on newer kernels (Landlock ABI 4+; thread sync from ABI 8+).</p>
       </description>
     </release>
     <release version="1.0.10" date="2026-12-18">

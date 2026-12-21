@@ -32,7 +32,7 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | **Zero-Copy Render** | MuPDF and DjVuLibre both write rendered pixels straight into the cairo surface buffer: no intermediate pixmap, no channel shuffle. |
 | **HiDPI Scaling** | Renders at the native device pixel ratio, so text stays sharp under Wayland fractional scaling. |
 | **Filterable TOC Sidebar** | Both TOC sidebars carry a live filter: type a few letters and the outline narrows to matching chapters, Enter jumps to the top match. |
-| **Kernel-Level Network Deny** | On kernels with Landlock ABI 4+, TCP bind and connect are denied for the whole process tree — a malicious document cannot dial out even if it escapes its parser. |
+| **TCP Deny at the Syscall Boundary** | On kernels with Landlock ABI 4+ (Linux 6.7+), TCP bind and connect are denied for the enforcing process, and from ABI 8+ the deny also inherits into threads that predate the sandbox (thread sync). A malicious document cannot dial out even if it escapes its parser. Wayland, D-Bus, and AF_UNIX are unaffected; TCP-reached print queues are not, and `FW_NO_LANDLOCK=1` restores them. |
 | **Async Search with Cached Stext** | Page-by-page scan on a worker thread, surface hits as found. A 900-page textbook warms once (~330 ms) and serves every subsequent search from cached structured text in tens of ms. |
 | **Smart Text Selection** | Double-click selects a word, triple-click selects a line. Drag selection follows reading order across line wraps with per-line highlight rectangles. |
 | **Auto-Reload** | `GFileMonitor` watches the open fixed-layout document: recompile your LaTeX or Typst doc and Framework refreshes automatically, restoring exact scroll position. A write that momentarily leaves the file unreadable does not end the watching: Framework waits quietly and reopens on the next valid write. Reload can also be run by hand from the menu (Ctrl+Shift+O) in either reading mode. Print is available where a fixed-layout document is open; reflow windows show it disabled. (The reflow/WebKit path does not auto-re-watch yet.) |
@@ -207,7 +207,7 @@ flatpak-builder --user --install --force-clean build-flatpak io.github.virinvict
 flatpak run io.github.virinvictus.framework
 ```
 
-The sandbox has no network access, no broad filesystem access, and uses the Document portal for arbitrary file picks; `xdg-documents`, `xdg-download`, and `xdg-desktop` are reachable directly for command-line invocations.
+The Flatpak sandbox (a separate permission boundary from the native Landlock deny described above) has no network permission, no broad filesystem access, and uses the Document portal for arbitrary file picks; `xdg-documents`, `xdg-download`, and `xdg-desktop` are reachable directly for command-line invocations.
 
 ## Usage
 

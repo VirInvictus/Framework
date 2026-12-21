@@ -1,53 +1,76 @@
 # Flathub Submission Checklist
 
-Prepared 2026-09-15 per Brandon's go; updated 2026-12-18. The release
-gate long since passed (stable tags ship continuously; the manifest
-tracks the newest `v*` tag automatically). The in-repo manifest
-(`io.github.virinvictus.framework.yml`) is the source; the Flathub repo
-carries its copy.
+Updated 2026-12-20. App-specific handoff only: the generic submission
+mechanics (Flathub repo request flow, BuildBot, review criteria) are
+upstream's to explain — start at
+[https://docs.flathub.org/docs/for-app-authors/submission](https://docs.flathub.org/docs/for-app-authors/submission).
+The in-repo manifest (`io.github.virinvictus.framework.yml`) is the
+single source; the Flathub repo (not yet created) will carry its copy.
 
-## Ready (already in-tree)
+## Where this stands
 
-- Manifest is `type: git` + `tag:` on the GitHub repo (swapped at v1.0.0),
-  release buildtype, with `x-checker-data` on both the framework git
+- **Validation: done, in-tree.** The manifest parses
+  (`flatpak-builder --show-manifest` emits normalized JSON — this
+  checks syntax and module structure, it builds nothing);
+  `appstreamcli validate --no-net` and `desktop-file-validate` pass;
+  the permissions audit (roadmap Phase 15) found finish-args already
+  tight.
+- **Local build: done, reproducible.** The full
+  `org.gnome.Platform//50` build runs locally (the v1.0.12 sweep
+  rebuilt it for the DjVuLibre 3.5.30 pin and launched the app on a
+  real document), and CI's required check compiles the same sources
+  natively every push.
+- **Submission: not started.** No Flathub repository exists yet
+  (`github.com/flathub/io.github.virinvictus.framework` was never
+  created; the request via the Flathub submission issue is step 1 of
+  Submit below). Nothing on Flathub serves this app today.
+
+## Already in the tree (no action needed at submission time)
+
+- Manifest is `type: git` + `tag:` on the GitHub repo; the tag rides
+  every release commit (each release bumps it — it pins `v1.0.14`
+  as of this update), with `x-checker-data` on the framework git
   source (`^v[\d.]+$` tag pattern) and the MuPDF archive source
   (html checker against the mupdf.com archive index), so the Flathub
   bot proposes version bumps.
-- MuPDF module bumped to 1.28.2, matching what dev and CI link and what
-  the stress suite runs against.
-- `<screenshots>` block live with four real captures
-  (Flathub prefers 16:9; captures are 1500x980, and the metainfo note
-  records the 1500x844 recrop target: recrop only if the review flags it).
-- `appstreamcli validate --no-net` and `desktop-file-validate` pass.
-- Permissions audit verdict (roadmap Phase 15): finish-args tight; no
-  changes needed for submission.
+- Bundled dependency pins carry their provenance: MuPDF 1.28.2
+  (matches what dev, CI, and the stress suite link) and DjVuLibre
+  3.5.30 (the newest upstream, carrying the CVE-2025-53367 fix; the
+  manifest documents the advisory disposition of the newer DoS-class
+  advisories that have no upstream fix yet).
+- `<screenshots>` block live with four real captures (Flathub prefers
+  16:9; captures are 1500x980, and the metainfo note records the
+  1500x844 recrop target: recrop only if review flags it).
+- The schema post-install step runs inside the Flatpak build
+  (`glib-compile-schemas` in the manifest's post-install), so the
+  sandboxed app launches without extra setup.
+- SVG icons stay gated to non-Flatpak builds
+  (`if not get_option('flatpak')` in `data/icons/meson.build`):
+  Flatpak's export step validates every hicolor icon with GdkPixbuf,
+  and GdkPixbuf cannot parse SVGs here, so only the 128px PNG exports
+  into a Flatpak build.
 
-## Steps when submitting (target: the blitz release tag)
+## Submit (when you do)
 
-1. Wait for the release tag with the final-audit fixes (never submit
-   v1.0.0; the audit's memory-safety asterisk closes with 1.0.1).
-2. Confirm the manifest's framework `tag:` matches that release tag.
-3. Create the Flathub repo: `github.com/flathub/io.github.virinvictus.framework`
-   (request via the Flathub submission issue, "I have committed to the
-   maintainer role"; the manifest is the single module source).
-4. Copy the in-repo manifest into the Flathub repo as the root manifest
-   (Flathub convention: manifest at repo root, name matching the app ID).
-5. Full `flatpak-builder --show-manifest` sanity build locally against
-   `org.gnome.Platform//50` and `org.gnome.Sdk//50`, then
-   `flatpak-builder --run` the app; confirm the schema post-install step
-   still fires and the app launches.
-6. `appstream-compose` validation runs inside the build. The SVG icons
-   stay gated to non-Flatpak builds (`if not get_option('flatpak')` in
-   `data/icons/meson.build`): Flatpak's export step validates every
-   hicolor icon with GdkPixbuf, and GdkPixbuf cannot parse SVGs here,
-   so only the 128px PNG may export into a Flatpak build.
-7. Open the submission PR in the Flathub repo. The automated bot
+1. Request the Flathub repo:
+   `github.com/flathub/io.github.virinvictus.framework` via the Flathub
+   submission issue ("I have committed to the maintainer role").
+2. Confirm the in-repo manifest's framework `tag:` matches the release
+   you mean to ship (it matches the newest tag by construction), then
+   copy the manifest into the new Flathub repo as the root manifest
+   (Flathub convention: root manifest named after the app ID).
+3. Re-run the local sanity sequence once, against the copy:
+   `flatpak-builder --show-manifest <builddir> io.github.virinvictus.framework.yml`
+   (parse check), then the full build + launch smoke:
+   `flatpak-builder --user --install --force-clean <builddir> io.github.virinvictus.framework.yml && flatpak run io.github.virinvictus.framework`
+   against `org.gnome.Platform//50` / `org.gnome.Sdk//50`.
+4. Open the submission PR in the Flathub repo. The automated bot
    (`flathub/buildbot`) builds all arches; first review covers the
    manifest cleanliness, screenshots, and the OARS rating (default, no
    objectionable content).
-8. After approval: the Flathub repo's `x-checker-data` handles future
-   bump proposals; each release = flip the manifest `tag:` in the
-   Flathub repo (a one-line PR) once CI is green here.
+5. After approval: the `x-checker-data` sources propose future bumps;
+   each release = flip the manifest `tag:` in the Flathub repo (a
+   one-line PR) once CI is green here.
 
 ## Deliberately not done
 
