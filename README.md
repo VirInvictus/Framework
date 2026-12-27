@@ -351,6 +351,10 @@ Native GNOME manga / webtoon reader. Reference for the comic-mode UX work.
 
 Thanks to the [GTK](https://www.gtk.org/) project for the platform that makes this kind of single-purpose viewer possible at all.
 
+## On the site
+
+The [Framework entry](https://virinvictus.github.io/codex/framework/) in the Vir Invictus software catalogue.
+
 ## License
 
 Framework's source code is licensed under the [GNU General Public License, version 3 or later](LICENSE).
