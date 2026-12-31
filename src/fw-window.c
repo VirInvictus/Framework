@@ -56,7 +56,7 @@ struct _FwWindow {
 
   /* Layout — owned overlay stack (v0.80.0, libadwaita-free).
    * root_overlay is the window child; the content stack is its base,
-   * the floating TOC sidebar and the toast are overlays on top. */
+   * the floating TOC, search bar, and toast are overlays on top. */
   GtkOverlay           *root_overlay;
   GtkRevealer          *sidebar_revealer;  /* floating TOC (F9) */
   GtkRevealer          *toast_revealer;    /* bottom-center notification */
@@ -856,7 +856,12 @@ static void act_find (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
   FwWindow *w = d;
-  gtk_toggle_button_set_active (w->search_toggle, TRUE);
+  if (w->document || w->reflow_doc) {
+    if (gtk_toggle_button_get_active (w->search_toggle))
+      gtk_widget_grab_focus (GTK_WIDGET (w->search_entry));
+    else
+      gtk_toggle_button_set_active (w->search_toggle, TRUE);
+  }
 }
 
 static void act_go_to_page (GSimpleAction *a, GVariant *p, gpointer d)
@@ -1167,8 +1172,8 @@ on_print_draw_page (GtkPrintOperation *op, GtkPrintContext *ctx,
 /* Re-evaluate the document-backed actions' enabled state (#45, #50):
  * Print exists only when a fixed-layout document is loaded (reflow
  * printing is not implemented — the honest disable, not a silent
- * no-op); Reload exists whenever a document of either pipeline is
- * open. Disabled actions grey out in the menu and swallow their
+ * no-op); Reload and Find exist whenever a document of either pipeline
+ * is open. Disabled actions grey out in the menu and swallow their
  * accelerators. */
 static void
 fw_window_update_actions_enabled (FwWindow *self)
@@ -1181,6 +1186,11 @@ fw_window_update_actions_enabled (FwWindow *self)
   if (reload && g_action_get_enabled (reload) != (self->file_path != NULL))
     g_simple_action_set_enabled (G_SIMPLE_ACTION (reload),
                                  self->file_path != NULL);
+  gboolean can_find = self->document != NULL || self->reflow_doc != NULL;
+  GAction *find = g_action_map_lookup_action (G_ACTION_MAP (self), "find");
+  if (find)
+    g_simple_action_set_enabled (G_SIMPLE_ACTION (find), can_find);
+  gtk_widget_set_sensitive (GTK_WIDGET (self->search_toggle), can_find);
 }
 
 static void act_reload (GSimpleAction *a, GVariant *p, gpointer d)
@@ -1724,7 +1734,7 @@ on_key_pressed (GtkEventControllerKey *controller,
                 GdkModifierType        state,
                 gpointer               user_data)
 {
-  (void) controller; (void) keycode; (void) state;
+  (void) controller; (void) keycode;
   FwWindow *self = FW_WINDOW (user_data);
 
   /* Escape exits fullscreen (spec §3.6) — unless the search bar is
@@ -1738,12 +1748,20 @@ on_key_pressed (GtkEventControllerKey *controller,
     return TRUE;
   }
 
-  if (!self->view)
+  if ((!self->document && !self->reflow_doc) ||
+      (state & gtk_accelerator_get_default_mod_mask ()))
     return FALSE;
 
-  /* Reflow keymap: vertical arrows scroll, horizontal arrows turn
-   * pages, the listview's scrolled window handles the actual
-   * adjustment. */
+  /* A capture-phase controller runs before the focused text entry. */
+  for (GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (self));
+       focus && focus != GTK_WIDGET (self);
+       focus = gtk_widget_get_parent (focus)) {
+    if (GTK_IS_EDITABLE (focus))
+      return FALSE;
+  }
+
+  /* Reflow uses Left/Right for page turns and lets WebKit handle the
+   * other keys. */
   if (self->reflow_doc) {
     switch (keyval) {
     case GDK_KEY_Left:
@@ -1752,8 +1770,6 @@ on_key_pressed (GtkEventControllerKey *controller,
     case GDK_KEY_Right:
       if (self->webview) fw_webview_scroll_by_page (self->webview, +1);
       return TRUE;
-    /* Up / Down / Page* / Home / End — let GTK's default focus walk
-     * dispatch to the listview, which already handles them. */
     default:
       return FALSE;
     }
@@ -2085,12 +2101,6 @@ fw_window_constructed (GObject *object)
   g_signal_connect (self->search, "search-finished",
                     G_CALLBACK (on_search_finished), self);
 
-  GtkOverlay *overlay = GTK_OVERLAY (gtk_overlay_new ());
-  gtk_overlay_set_child (overlay, GTK_WIDGET (self->scroll));
-  gtk_overlay_add_overlay (overlay, GTK_WIDGET (self->search_bar));
-  gtk_widget_set_vexpand (GTK_WIDGET (overlay), TRUE);
-  gtk_widget_set_hexpand (GTK_WIDGET (overlay), TRUE);
-
   /* Empty-state page shown when no document is open (owned composite,
    * replacing AdwStatusPage). */
   GtkBox *empty = GTK_BOX (gtk_box_new (GTK_ORIENTATION_VERTICAL, 12));
@@ -2135,17 +2145,17 @@ fw_window_constructed (GObject *object)
   gtk_stack_set_transition_type (self->content_stack,
                                   GTK_STACK_TRANSITION_TYPE_CROSSFADE);
   gtk_stack_add_named (self->content_stack, GTK_WIDGET (empty), "empty");
-  gtk_stack_add_named (self->content_stack, GTK_WIDGET (overlay), "document");
+  gtk_stack_add_named (self->content_stack, GTK_WIDGET (self->scroll), "document");
   gtk_stack_add_named (self->content_stack, GTK_WIDGET (self->webview),     "webview");
   gtk_stack_set_visible_child_name (self->content_stack, "empty");
   gtk_widget_set_vexpand (GTK_WIDGET (self->content_stack), TRUE);
   gtk_widget_set_hexpand (GTK_WIDGET (self->content_stack), TRUE);
 
-  /* Sidebar */
-  self->sidebar = fw_sidebar_new ();
+  /* Both sidebars must outlive swaps of the scrolled window's child. */
+  self->sidebar = g_object_ref_sink (fw_sidebar_new ());
   g_signal_connect (self->sidebar, "page-requested",
                     G_CALLBACK (on_sidebar_page_requested), self);
-  self->reflow_sidebar = fw_reflow_sidebar_new ();
+  self->reflow_sidebar = g_object_ref_sink (fw_reflow_sidebar_new ());
   g_signal_connect (self->reflow_sidebar, "anchor-requested",
                     G_CALLBACK (on_reflow_sidebar_anchor_requested), self);
 
@@ -2169,9 +2179,8 @@ fw_window_constructed (GObject *object)
   gtk_widget_add_css_class (GTK_WIDGET (self->sidebar_scroll), "sidebar-panel");
 
   /* ── Owned overlay stack (v0.80.0, replacing AdwOverlaySplitView +
-   * AdwToastOverlay). The content stack is the base; the TOC sidebar and
-   * the toast float on top and never influence content measurement, so a
-   * narrow tile is never squeezed. ── */
+   * AdwToastOverlay). The TOC sidebar, search bar, and toast float over
+   * the content stack without affecting its size. ── */
   self->root_overlay = GTK_OVERLAY (gtk_overlay_new ());
   gtk_overlay_set_child (self->root_overlay, GTK_WIDGET (self->content_stack));
 
@@ -2190,6 +2199,7 @@ fw_window_constructed (GObject *object)
                            GTK_WIDGET (self->sidebar_revealer));
   gtk_overlay_set_measure_overlay (self->root_overlay,
                                    GTK_WIDGET (self->sidebar_revealer), FALSE);
+  gtk_overlay_add_overlay (self->root_overlay, GTK_WIDGET (self->search_bar));
 
   /* Click-outside-to-dismiss: a capture-phase gesture on the content
    * stack hides the sidebar and claims the click so it doesn't also hit
@@ -2352,6 +2362,7 @@ fw_window_constructed (GObject *object)
   /* ── Arrow key scrolling & Ctrl+Scroll zoom ── */
   GtkEventController *key_ctl =
     gtk_event_controller_key_new ();
+  gtk_event_controller_set_name (key_ctl, "document-navigation");
   gtk_event_controller_set_propagation_phase (key_ctl, GTK_PHASE_CAPTURE);
   g_signal_connect (key_ctl, "key-pressed",
                     G_CALLBACK (on_key_pressed), self);
@@ -2964,6 +2975,7 @@ fw_window_open_file (FwWindow *self, const char *path)
      * window must follow it to the empty page: leaving the "document"
      * stack child visible would keep painting a view with no document
      * behind the error dialog. */
+    gtk_toggle_button_set_active (self->search_toggle, FALSE);
     if (self->content_stack)
       gtk_stack_set_visible_child_name (self->content_stack, "empty");
     gtk_label_set_text (self->title_label, "Framework");
@@ -3245,6 +3257,12 @@ fw_window_dispose (GObject *object)
     g_signal_handlers_disconnect_by_data (self->document, self);
   g_clear_object (&self->document);
   g_clear_object (&self->reflow_doc);
+  if (self->sidebar)
+    g_signal_handlers_disconnect_by_data (self->sidebar, self);
+  if (self->reflow_sidebar)
+    g_signal_handlers_disconnect_by_data (self->reflow_sidebar, self);
+  g_clear_object (&self->sidebar);
+  g_clear_object (&self->reflow_sidebar);
   g_clear_pointer (&self->file_path, g_free);
   g_clear_pointer (&self->nav_back,    g_array_unref);
   g_clear_pointer (&self->nav_forward, g_array_unref);

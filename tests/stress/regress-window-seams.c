@@ -21,10 +21,12 @@
  */
 
 #include "fw-window.h"
+#include "fw-webview.h"
 #include "minimal-pdf.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <webkit/webkit.h>
 
 static gboolean have_display;
 
@@ -68,6 +70,83 @@ wait_window_action (FwWindow *win, const char *action, gboolean want,
   return FALSE;
 }
 
+static GtkWidget *
+find_widget (GtkWidget *root, GType type)
+{
+  if (G_TYPE_CHECK_INSTANCE_TYPE (root, type))
+    return root;
+  for (GtkWidget *child = gtk_widget_get_first_child (root); child;
+       child = gtk_widget_get_next_sibling (child)) {
+    GtkWidget *found = find_widget (child, type);
+    if (found)
+      return found;
+  }
+  return NULL;
+}
+
+static gboolean
+window_consumes_arrow (FwWindow *win, guint key, GdkModifierType modifiers)
+{
+  g_autoptr (GListModel) controllers =
+    gtk_widget_observe_controllers (GTK_WIDGET (win));
+  for (guint i = 0; i < g_list_model_get_n_items (controllers); i++) {
+    g_autoptr (GtkEventController) controller =
+      g_list_model_get_item (controllers, i);
+    if (g_strcmp0 (gtk_event_controller_get_name (controller),
+                   "document-navigation") == 0) {
+      gboolean handled = FALSE;
+      g_signal_emit_by_name (controller, "key-pressed", key, 0, modifiers, &handled);
+      return handled;
+    }
+  }
+  g_assert_not_reached ();
+}
+
+static void
+test_document_search (FwWindow *win, gboolean reflow)
+{
+  GtkWidget *content = gtk_window_get_child (GTK_WINDOW (win));
+  GtkWidget *bar = gtk_widget_get_first_child (content);
+  while (bar && !GTK_IS_SEARCH_BAR (bar))
+    bar = gtk_widget_get_next_sibling (bar);
+  g_assert_nonnull (bar);
+  GtkWidget *entry = find_widget (bar, GTK_TYPE_SEARCH_ENTRY);
+  g_assert_nonnull (entry);
+
+  g_assert_true (window_action_enabled (win, "find"));
+  g_assert_false (window_consumes_arrow (win, GDK_KEY_Left, GDK_ALT_MASK));
+  g_assert_false (window_consumes_arrow (win, GDK_KEY_Right, GDK_ALT_MASK));
+  g_action_group_activate_action (G_ACTION_GROUP (win), "find", NULL);
+  pump_main (350);
+  g_assert_true (gtk_widget_get_mapped (entry));
+  GtkWidget *focus = gtk_window_get_focus (GTK_WINDOW (win));
+  g_assert_nonnull (focus);
+  g_assert_true (focus == entry || gtk_widget_is_ancestor (focus, entry));
+  g_assert_false (window_consumes_arrow (win, GDK_KEY_Left, 0));
+  g_assert_false (window_consumes_arrow (win, GDK_KEY_Right, GDK_CONTROL_MASK));
+
+  if (reflow) {
+    GtkWidget *widget = find_widget (content, FW_TYPE_WEBVIEW);
+    g_assert_nonnull (widget);
+    FwWebView *reader = FW_WEBVIEW (widget);
+    WebKitWebView *web = fw_webview_get_web_view (reader);
+    gint64 deadline = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
+    while ((!webkit_web_view_get_uri (web) || webkit_web_view_is_loading (web)) &&
+           g_get_monotonic_time () < deadline)
+      pump_main (20);
+
+    gtk_editable_set_text (GTK_EDITABLE (entry), "Plain reflow body");
+    deadline = g_get_monotonic_time () + 5 * G_USEC_PER_SEC;
+    while (fw_webview_get_hit_count (reader) == 0 &&
+           g_get_monotonic_time () < deadline)
+      pump_main (20);
+    g_assert_cmpuint (fw_webview_get_hit_count (reader), ==, 1);
+  }
+
+  g_signal_emit_by_name (entry, "stop-search");
+  g_assert_false (gtk_search_bar_get_search_mode (GTK_SEARCH_BAR (bar)));
+}
+
 /* ── Window action seams (#45, #47, #50 pins) ─────────────────────── *
  *
  * Print is a fixed-layout-only capability: it must be genuinely
@@ -93,6 +172,8 @@ test_window_print_reload_seams (void)
   /* Empty window: both actions disabled (#45). */
   g_assert_false (window_action_enabled (win, "print"));
   g_assert_false (window_action_enabled (win, "reload"));
+  g_assert_false (window_action_enabled (win, "find"));
+  g_assert_false (window_consumes_arrow (win, GDK_KEY_Down, 0));
 
   g_autofree char *dir = g_dir_make_tmp ("fw-regress-winseam-XXXXXX", NULL);
   g_autofree char *pdf = g_build_filename (dir, "doc.pdf", NULL);
@@ -106,6 +187,7 @@ test_window_print_reload_seams (void)
   pump_main (300);
   g_assert_true (window_action_enabled (win, "print"));
   g_assert_true (window_action_enabled (win, "reload"));
+  test_document_search (win, FALSE);
 
   /* Reflow open: Print honestly disabled, Reload available (#45).
    * WebKit's activity timer queries the display's keyboard seat when a
@@ -120,6 +202,7 @@ test_window_print_reload_seams (void)
       pump_main (300);
       g_assert_false (window_action_enabled (win, "print"));
       g_assert_true (window_action_enabled (win, "reload"));
+      test_document_search (win, TRUE);
     }
   else
     g_test_message ("reflow print-disable pin skipped: no keyboard seat "
@@ -175,12 +258,15 @@ int
 main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
+  /* WebKit uses the program name for its sandboxed media-key directory. */
+  g_set_prgname ("regress-window-seams");
 
   /* fw_window_open_file round-trips state.json: isolate the state
      root before anything resolves it (same pattern as regress-phase20). */
   char *state_dir = g_dir_make_tmp ("fw-regress-seams-state-XXXXXX", NULL);
   g_assert_nonnull (state_dir);
   g_setenv ("XDG_DATA_HOME", state_dir, TRUE);
+  g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
 
   have_display = gtk_init_check ();
   g_test_add_func ("/window/print-reload-seams",

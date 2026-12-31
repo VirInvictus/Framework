@@ -8,6 +8,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.0.16 (2026-12-31):** PDF attachment saves, reflow search and keyboard fixes, ebook sanitization, and Landlock fallback (#64–#67, #74). See [patchnotes.md](patchnotes.md).
 - **v1.0.11 (2026-12-18):** TOC filtering in both sidebars, reflow parity fixes, Landlock TCP deny + TSYNC, shared helpers, dead artifacts removed (#21, #22, #25, #26, #27, #28). See [patchnotes.md](patchnotes.md).
 - **v1.0.10 (2026-12-18):** Docs reconciled with code and superseded files pruned (#23, #24). See [patchnotes.md](patchnotes.md).
 - **v1.0.9 (2026-12-18):** Stress harness fails loudly and reflow formats gain synthetic CI coverage (#7, #8). See [patchnotes.md](patchnotes.md).

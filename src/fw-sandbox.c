@@ -128,7 +128,7 @@ find_webkit_exec_dir (void)
  * with EXECUTE handled but a rule missing, every execve in the process
  * (and its children) would fail, which is worse than no ruleset. */
 static int
-build_ruleset (__u64 fs_access, __u64 net_access, __u32 restrict_flags G_GNUC_UNUSED,
+build_ruleset (__u64 fs_access, __u64 net_access G_GNUC_UNUSED,
                const char *const *exec_dirs, gsize n_dirs)
 {
   struct landlock_ruleset_attr ruleset_attr = {
@@ -243,8 +243,7 @@ fw_sandbox_drop_execute (void)
         required[n++] = exec_dirs[i];
     if (n >= 2) {
       ruleset_fd = build_ruleset (make_access | LANDLOCK_ACCESS_FS_EXECUTE,
-                                  net_access, restrict_flags,
-                                  required, n);
+                                  net_access, required, n);
       exec_dropped = ruleset_fd >= 0;
     }
   } else {
@@ -253,8 +252,7 @@ fw_sandbox_drop_execute (void)
   }
 
   if (ruleset_fd < 0)
-    ruleset_fd = build_ruleset (make_access, net_access, restrict_flags,
-                                NULL, 0);
+    ruleset_fd = build_ruleset (make_access, net_access, NULL, 0);
   if (ruleset_fd < 0)
     return;
 
@@ -264,10 +262,19 @@ fw_sandbox_drop_execute (void)
     return;
   }
 
-  if (fw_landlock_restrict_self (ruleset_fd, restrict_flags) != 0) {
+  int result = fw_landlock_restrict_self (ruleset_fd, restrict_flags);
+  if (result != 0 && restrict_flags != 0) {
+    FW_TRACE_WINDOW ("landlock TSYNC failed (errno=%d), retrying with flags=0",
+                     errno);
+    restrict_flags = 0;
+    result = fw_landlock_restrict_self (ruleset_fd, restrict_flags);
+  }
+
+  if (result != 0) {
     FW_TRACE_WINDOW ("landlock_restrict_self failed (errno=%d)", errno);
   } else {
-    FW_TRACE_WINDOW ("landlock applied: dropped %s%s (abi=%d)",
+    FW_TRACE_WINDOW ("landlock applied (%s): dropped %s%s (abi=%d)",
+                     restrict_flags ? "TSYNC" : "calling thread",
                      exec_dropped ? "EXECUTE + MAKE_*" : "MAKE_*",
                      net_access ? " + TCP bind/connect" : "", abi);
   }
