@@ -1234,21 +1234,22 @@ save_attachment_bytes_safe (const char   *desired_path,
         }
         off += (gsize) w;
       }
-      if (ok && close (fd) != 0) {
+      int write_errno = errno;
+      if (close (fd) != 0 && ok) {
         ok = FALSE;
         g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
                      "Cannot close '%s': %s", path, g_strerror (errno));
       }
       if (!ok) {
         if (!error || !*error)
-          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
-                       "Cannot write '%s': %s", path, g_strerror (errno));
+          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (write_errno),
+                       "Cannot write '%s': %s", path, g_strerror (write_errno));
         g_unlink (path);   /* don't leave a truncated file behind */
       }
       break;
     }
     if (errno == EEXIST) {
-      char *next = attachment_collision_path (path, attempt + 2);
+      char *next = attachment_collision_path (desired_path, attempt + 2);
       g_free (path);
       path = next;
       continue;
@@ -1303,11 +1304,10 @@ pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
     buf = pdf_load_embedded_file_contents (self->ctx, obj);
     if (!buf)
       fz_throw (self->ctx, FZ_ERROR_GENERIC, "no embedded contents");
-    /* Capture under the document lock like every other ctx access;
-     * fz_buffer_storage and fz_drop_buffer below stay paired with it. */
+    /* The filesystem write runs after the MuPDF buffer has been dropped. */
     unsigned char *d = NULL;
     data_len = fz_buffer_storage (self->ctx, buf, &d);
-    data = d;
+    data = g_memdup2 (d, data_len);
     loaded = TRUE;
   }
   fz_always (self->ctx) {
@@ -1328,8 +1328,10 @@ pdf_save_attachment (FwDocument *doc, FwAttachment *attachment,
 
   /* The safe write happens outside the document lock: it touches the
    * user's filesystem, not the PDF. */
-  return save_attachment_bytes_safe (output_path, data,
-                                     (gsize) data_len, error);
+  gboolean saved = save_attachment_bytes_safe (output_path, data,
+                                               (gsize) data_len, error);
+  g_free (data);
+  return saved;
 }
 
 /* ── Metadata extraction ─────────────────────────────────────────── */

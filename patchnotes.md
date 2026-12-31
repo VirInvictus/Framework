@@ -2,6 +2,19 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
+## v1.0.16 (2026-12-31): Fix attachment saves, reader shortcuts, and document sandboxing
+
+### Fixed
+
+* **PDF attachment saves keep the bytes alive through the write.** Saving the same attachment repeatedly leaves existing files intact and uses consecutive names such as `file.txt`, `file (2).txt`, and `file (3).txt` (#64).
+* **Reflow documents open the same search bar as fixed-layout documents.** Ctrl+F or the Search button shows and focuses the entry. An empty window keeps search disabled, and switching readers keeps both TOC sidebars alive (#66).
+* **The reader gives shortcuts and text entries their arrow keys.** Alt+Left and Alt+Right reach navigation history, and arrows move the caret when a text entry has focus (#67).
+
+### Security
+
+* **Ebook bodies keep only supported content.** The sanitizer drops unsupported HTML and SVG elements and strips non-text markup nodes before the reader renders the chapter. Publisher stylesheets and embedded fonts still use the existing resource path (#65).
+* **Landlock retains calling-thread protection when thread sync fails.** Framework retries with the same ruleset and logs which mode applied. The fallback also covers threads and children created by the restricted thread afterward (#74).
+
 ## v1.0.15 (2026-12-20): Document reality: CI display runs, test names, sandbox scope, and the Flathub checklist
 
 ### Added

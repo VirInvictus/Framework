@@ -80,17 +80,6 @@ fw_reflow_html_find_body (xmlNodePtr root)
   return NULL;
 }
 
-static gboolean
-is_stylesheet_link (xmlNodePtr node)
-{
-  if (xmlStrcasecmp (node->name, BAD_CAST "link") != 0)
-    return FALSE;
-  xmlChar *rel = xmlGetProp (node, BAD_CAST "rel");
-  gboolean is = rel && g_ascii_strcasecmp ((const char *) rel, "stylesheet") == 0;
-  if (rel) xmlFree (rel);
-  return is;
-}
-
 /* Elements that can execute or embed active content.  No legitimate
  * ebook needs any of these; the WebView runs with JavaScript enabled
  * (our position-tracking scripts need it), so they must not survive
@@ -98,13 +87,16 @@ is_stylesheet_link (xmlNodePtr node)
  * submits of their own (refresh, href rewriting, action=), body-level
  * <style> can break out into <head> markup, and the SVG SMIL family
  * animates attribute values (href among them) past the attribute
- * scrubber. */
+ * scrubber. Drop raw-text noscript and SVG elements that introduce
+ * other documents or markup. Supported publisher links are collected
+ * separately for the generated head. */
 static gboolean
 is_active_element (xmlNodePtr node)
 {
   static const char *const names[] = {
     "script", "iframe", "object", "embed",
-    "meta", "base", "form", "style",
+    "meta", "base", "form", "style", "link", "noscript",
+    "use", "foreignobject",
     "animate", "set", "animatetransform", "animatemotion", "handler",
   };
   for (gsize i = 0; i < G_N_ELEMENTS (names); i++)
@@ -284,22 +276,22 @@ fw_reflow_html_process (xmlNodePtr body, const char *doc_id,
   xmlNodePtr c = body->children;
   while (c) {
     xmlNodePtr next = c->next;
-    if (c->type == XML_ELEMENT_NODE) {
-      if (is_active_element (c) || is_stylesheet_link (c)) {
-        xmlUnlinkNode (c);
-        xmlFreeNode  (c);
-      } else {
-        scrub_attributes (c);
-        if (xmlStrcasecmp (c->name, BAD_CAST "img") == 0) {
-          g_autofree char *id = resolver ? resolver (c, user_data) : NULL;
-          if (id) {
-            g_autofree char *new_src =
-              g_strdup_printf ("framework-img://%s/%s", doc_id, id);
-            xmlSetProp (c, BAD_CAST "src", BAD_CAST new_src);
-          }
+    /* Only text and scrubbed elements belong in the serialized body. */
+    if ((c->type != XML_TEXT_NODE && c->type != XML_ELEMENT_NODE) ||
+        (c->type == XML_ELEMENT_NODE && is_active_element (c))) {
+      xmlUnlinkNode (c);
+      xmlFreeNode (c);
+    } else if (c->type == XML_ELEMENT_NODE) {
+      scrub_attributes (c);
+      if (xmlStrcasecmp (c->name, BAD_CAST "img") == 0) {
+        g_autofree char *id = resolver ? resolver (c, user_data) : NULL;
+        if (id) {
+          g_autofree char *new_src =
+            g_strdup_printf ("framework-img://%s/%s", doc_id, id);
+          xmlSetProp (c, BAD_CAST "src", BAD_CAST new_src);
         }
-        fw_reflow_html_process (c, doc_id, resolver, user_data);
       }
+      fw_reflow_html_process (c, doc_id, resolver, user_data);
     }
     c = next;
   }

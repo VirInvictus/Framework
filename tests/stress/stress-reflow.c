@@ -217,6 +217,13 @@ static const char HOSTILE_CHAPTER[] =
   "<animate attributeName=\"href\" to=\"javascript:alert(12)\" dur=\"1s\"/>\n"
   "<set attributeName=\"href\" to=\"javascript:alert(12)\"/>\n"
   "</svg>\n"
+  "<noscript>Unrendered fallback text.</noscript>\n"
+  "<!-- discarded comment --><?test discarded instruction?>\n"
+  "<link rel=\"alternate stylesheet\" href=\"alternate.css\">\n"
+  "<link rel=\"preload\" href=\"preloaded.png\">\n"
+  "<svg viewBox=\"0 0 10 10\"><rect id=\"square\" width=\"10\" height=\"10\"/>"
+  "<use href=\"#square\"/><foreignObject><p>Nested HTML</p></foreignObject>"
+  "</svg>\n"
   "</body></html>\n";
 
 static int
@@ -281,6 +288,17 @@ test_scrub (void)
     fail += check_absent (low, "<form",       "form element");
     fail += check_absent (low, "<animate",    "svg animate element");
     fail += check_absent (low, "xlink:href",  "svg xlink:href");
+    fail += check_absent (low, "<noscript",   "noscript element");
+    fail += check_absent (low, "discarded comment", "HTML comment");
+    fail += check_absent (low, "discarded instruction", "processing instruction");
+    fail += check_absent (low, "alternate.css", "alternate stylesheet");
+    fail += check_absent (low, "preloaded.png", "body preload link");
+    fail += check_absent (low, "<use", "SVG use element");
+    fail += check_absent (low, "<foreignobject", "SVG foreignObject element");
+    if (!strstr (low, "<rect ") || !strstr (low, "width=\"10\"")) {
+      fprintf (stderr, "  FAIL scrub: benign SVG rectangle was lost\n");
+      fail++;
+    }
     /* Raw (unescaped) attribute breakouts: the lang metadata must never
      * appear as live markup, and the skipped hostile style block must
      * leave no trace of its payload (its URL is unique to that block —
@@ -306,6 +324,26 @@ test_scrub (void)
 
   printf ("  hostile.epub (synthetic): %s\n", fail ? "FAIL" : "ok");
   return fail ? 1 : 0;
+}
+
+static int
+test_scrub_xml_nodes (void)
+{
+  xmlNodePtr body = xmlNewNode (NULL, BAD_CAST "body");
+  xmlAddChild (body, xmlNewText (BAD_CAST "Keep this text"));
+  xmlAddChild (body, xmlNewComment (BAD_CAST "Comment"));
+  xmlAddChild (body, xmlNewPI (BAD_CAST "test", BAD_CAST "Instruction"));
+  xmlAddChild (body, xmlNewCDataBlock (NULL, BAD_CAST "CDATA", 5));
+
+  fw_reflow_html_process (body, "test", NULL, NULL);
+  xmlNodePtr text = body->children;
+  gboolean ok = text && !text->next && text->type == XML_TEXT_NODE &&
+                xmlStrEqual (text->content, BAD_CAST "Keep this text");
+  xmlFreeNode (body);
+
+  if (!ok)
+    fprintf (stderr, "  FAIL scrub: expected only the original XML text node\n");
+  return ok ? 0 : 1;
 }
 
 /* ── Shared URI / CSS policy helpers (unit checks) ────────────────── */
@@ -1497,6 +1535,7 @@ main (int argc, char **argv)
   }
 
   failures += test_scrub ();
+  failures += test_scrub_xml_nodes ();
   processed++;
 
   failures += test_uri_policy ();

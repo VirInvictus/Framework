@@ -21,14 +21,24 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#define _GNU_SOURCE
 #include "fw-document.h"
 #include "fw-document-pdf.h"
 #include "fw-mobi-parser.h"
+#include "fw-sandbox.h"
 #include "corpus-root.h"
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <errno.h>
 #include <string.h>
+#include <sys/stat.h>
+
+#if defined(__linux__) && __has_include(<linux/landlock.h>)
+#include <linux/landlock.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 /* ── Fixture byte helpers ──────────────────────────────────────────── */
 
@@ -704,6 +714,107 @@ test_wide_toc_cleanup (void)
 }
 
 static void
+test_pdf_attachments (void)
+{
+  const char *objects[] = {
+    "<< /Type /Catalog /Pages 2 0 R "
+    "/Names << /EmbeddedFiles << /Names [(file.txt) 4 0 R] >> >> >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+    "<< /Type /Filespec /F (file.txt) /EF << /F 5 0 R >> >>",
+    "<< /Type /EmbeddedFile /Subtype /text#2Fplain /Length 11 >>\n"
+    "stream\nhello world\nendstream",
+  };
+  g_autoptr (GString) pdf = g_string_new ("%PDF-1.4\n");
+  gsize offsets[G_N_ELEMENTS (objects)];
+  for (guint i = 0; i < G_N_ELEMENTS (objects); i++) {
+    offsets[i] = pdf->len;
+    g_string_append_printf (pdf, "%u 0 obj\n%s\nendobj\n", i + 1, objects[i]);
+  }
+  gsize xref = pdf->len;
+  g_string_append (pdf, "xref\n0 6\n0000000000 65535 f \n");
+  for (guint i = 0; i < G_N_ELEMENTS (objects); i++)
+    g_string_append_printf (pdf, "%010zu 00000 n \n", offsets[i]);
+  g_string_append_printf (pdf,
+    "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
+
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-attachments-XXXXXX", &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (dir);
+  g_autofree char *path = g_build_filename (dir, "sample.pdf", NULL);
+  g_assert_true (g_file_set_contents (path, pdf->str, pdf->len, &error));
+  g_assert_no_error (error);
+
+  g_autoptr (FwDocument) doc = open_doc (path);
+  g_autoptr (GArray) attachments = fw_document_get_attachments (doc);
+  g_assert_nonnull (attachments);
+  g_assert_cmpuint (attachments->len, ==, 1);
+  FwAttachment *attachment = g_array_index (attachments, FwAttachment *, 0);
+  g_assert_cmpstr (attachment->name, ==, "file.txt");
+  g_autofree char *destination = g_build_filename (dir, attachment->name, NULL);
+  const char *names[] = { "file.txt", "file (2).txt", "file (3).txt" };
+  for (guint i = 0; i < G_N_ELEMENTS (names); i++) {
+    g_assert_true (fw_document_save_attachment (doc, attachment, destination,
+                                                &error));
+    g_assert_no_error (error);
+  }
+  for (guint i = 0; i < G_N_ELEMENTS (names); i++) {
+    g_autofree char *saved = g_build_filename (dir, names[i], NULL);
+    g_autofree char *bytes = NULL;
+    gsize length = 0;
+    g_assert_true (g_file_get_contents (saved, &bytes, &length, &error));
+    g_assert_no_error (error);
+    g_assert_cmpmem (bytes, length, "hello world", 11);
+    g_assert_cmpint (g_unlink (saved), ==, 0);
+  }
+  g_assert_cmpint (g_unlink (path), ==, 0);
+  g_assert_cmpint (g_rmdir (dir), ==, 0);
+}
+
+static void
+test_sandbox_child (gconstpointer disabled_data)
+{
+#ifdef SYS_landlock_create_ruleset
+  if (syscall (SYS_landlock_create_ruleset, NULL, (size_t) 0,
+               LANDLOCK_CREATE_RULESET_VERSION) < 1) {
+    g_test_skip ("Landlock is unavailable on this kernel");
+    return;
+  }
+
+  if (!g_test_subprocess ()) {
+    g_test_trap_subprocess (NULL, 5 * G_USEC_PER_SEC, 0);
+    g_test_trap_assert_passed ();
+    return;
+  }
+
+  gboolean disabled = GPOINTER_TO_INT (disabled_data);
+  if (disabled)
+    g_setenv ("FW_NO_LANDLOCK", "1", TRUE);
+  else
+    g_unsetenv ("FW_NO_LANDLOCK");
+
+  g_autofree char *dir = g_dir_make_tmp ("fw-landlock-XXXXXX", NULL);
+  g_assert_nonnull (dir);
+  g_autofree char *fifo_path = g_build_filename (dir, "fifo", NULL);
+  g_assert_cmpint (mkfifo (fifo_path, 0600), ==, 0);
+  g_assert_cmpint (g_unlink (fifo_path), ==, 0);
+  fw_sandbox_drop_execute ();
+  if (disabled) {
+    g_assert_cmpint (mkfifo (fifo_path, 0600), ==, 0);
+    g_assert_cmpint (g_unlink (fifo_path), ==, 0);
+  } else {
+    g_assert_cmpint (mkfifo (fifo_path, 0600), ==, -1);
+    g_assert_cmpint (errno, ==, EACCES);
+  }
+  g_assert_cmpint (g_rmdir (dir), ==, 0);
+#else
+  (void) disabled_data;
+  g_test_skip ("Built without Landlock support");
+#endif
+}
+
+static void
 test_djvu_search_case_mapping (void)
 {
   g_autofree char *root = fw_test_corpus_root ();
@@ -780,6 +891,11 @@ main (int argc, char **argv)
   g_test_add_func ("/final-audit/mobi-indx-fixed-count", test_mobi_count_wrap);
   g_test_add_func ("/final-audit/mobi-header-record-boundary", test_mobi_header_wrap);
   g_test_add_func ("/final-audit/pdf-unopened-render", test_pdf_unopened_render);
+  g_test_add_func ("/final-audit/pdf-attachment-save", test_pdf_attachments);
+  g_test_add_data_func ("/final-audit/sandbox-enabled", GINT_TO_POINTER (FALSE),
+                        test_sandbox_child);
+  g_test_add_data_func ("/final-audit/sandbox-disabled", GINT_TO_POINTER (TRUE),
+                        test_sandbox_child);
   g_test_add_func ("/final-audit/wide-toc-cleanup", test_wide_toc_cleanup);
   g_test_add_func ("/final-audit/djvu-search-case-mapping", test_djvu_search_case_mapping);
   int status = g_test_run ();

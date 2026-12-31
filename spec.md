@@ -151,9 +151,9 @@ GtkApplicationWindow (FwWindow)
     │   └── empty:    owned centered status box
     ├── [overlay] GtkRevealer (floating TOC, F9, click-outside dismiss)
     │   └── GtkScrolledWindow → FwSidebar / FwReflowSidebar (GtkListView)
-    ├── [overlay] GtkRevealer (bottom-center toast) → GtkLabel
-    └── [overlay] GtkSearchBar
-        └── GtkSearchEntry + match count + prev/next buttons
+    ├── [overlay] GtkSearchBar
+    │   └── GtkSearchEntry + match count + prev/next buttons
+    └── [overlay] GtkRevealer (bottom-center toast) → GtkLabel
 ```
 
 ### 2.5 Application Object
@@ -302,7 +302,7 @@ Rotation has no menu entry; it is keyboard-only (Ctrl+Shift+Plus / Ctrl+Shift+Mi
 
 ### 3.5 Search Bar
 
-A `GtkSearchBar` overlaid on the content area.
+A `GtkSearchBar` overlays the active reader in fixed-layout and reflow windows. Find opens the bar and focuses its entry. An empty window disables Find and the search toggle.
 
 | Control | Behavior |
 |---------|----------|
@@ -346,7 +346,7 @@ Sumatra defaults adapted to GTK conventions. All shortcuts visible in the Keyboa
 | First page | Home, Ctrl+Home |
 | Last page | End, Ctrl+End |
 | Go to page | Ctrl+G (opens page entry focused) |
-| Scroll | Arrow keys (continuous mode) |
+| Scroll | Unmodified arrow keys (continuous mode) when focus is outside a text entry |
 | Back (history) | Alt+Left |
 | Forward (history) | Alt+Right |
 
