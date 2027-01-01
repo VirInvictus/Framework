@@ -16,6 +16,7 @@
  */
 
 #include "fw-sidebar.h"
+#include "fw-toc-filter.h"
 
 /* ── FwTocItem GObject ────────────────────────────────────────────── */
 
@@ -84,6 +85,7 @@ G_DEFINE_FINAL_TYPE (FwSidebar, fw_sidebar, GTK_TYPE_WIDGET)
 
 enum {
   SIGNAL_PAGE_REQUESTED,
+  SIGNAL_DISMISS_REQUESTED,
   N_SIGNALS,
 };
 
@@ -196,12 +198,8 @@ item_subtree_matches (FwTocItem *item, const char *text)
 {
   if (!text || !*text)
     return TRUE;
-  if (item->title && *item->title) {
-    g_autofree char *low_t = g_utf8_casefold (item->title, -1);
-    g_autofree char *low_q = g_utf8_casefold (text, -1);
-    if (strstr (low_t, low_q))
-      return TRUE;
-  }
+  if (fw_toc_filter_title_matches (item->title, text))
+    return TRUE;
   /* Ancestors of a matching chapter stay visible so the match is
    * reachable inside the tree. */
   if (item->children) {
@@ -230,11 +228,8 @@ append_matching_item (GListStore *dest, FwTocItem *src, const char *text)
   copy->page  = src->page;
 
   gboolean self_match = FALSE;
-  if (text && *text && src->title && *src->title) {
-    g_autofree char *low_t = g_utf8_casefold (src->title, -1);
-    g_autofree char *low_q = g_utf8_casefold (text, -1);
-    self_match = strstr (low_t, low_q) != NULL;
-  }
+  if (text && *text)
+    self_match = fw_toc_filter_title_matches (src->title, text);
   gboolean any_child = FALSE;
   if (src->children) {
     guint n = g_list_model_get_n_items (G_LIST_MODEL (src->children));
@@ -293,9 +288,15 @@ sidebar_apply_filter (FwSidebar *self)
     }
   }
 
-  /* Restore the current-page highlight against the rebuilt tree. */
-  if (self->highlighted_page >= 0)
-    fw_sidebar_set_current_page (self, self->highlighted_page);
+  /* Restore the current-page highlight against the rebuilt tree.
+   * Clear the recorded page first (#72): set_current_page
+   * short-circuits when the page equals its own record, so the
+   * restore call was always a no-op and the filter rebuild lost the
+   * highlight every time. */
+  int highlighted = self->highlighted_page;
+  self->highlighted_page = -1;
+  if (highlighted >= 0)
+    fw_sidebar_set_current_page (self, highlighted);
 }
 
 static void
@@ -335,12 +336,19 @@ on_sidebar_filter_stop (GtkSearchEntry *entry G_GNUC_UNUSED,
                         gpointer        user_data)
 {
   FwSidebar *self = FW_SIDEBAR (user_data);
-  gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
-  sidebar_apply_filter (self);
-  /* GtkSearchBar's own stop-search handler closed the bar; Escape here
-     means "clear the filter", not "hide the entry while the sidebar is
-     open". Reopen it to keep the F9 contract. */
-  gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
+  const char *text =
+    gtk_editable_get_text (GTK_EDITABLE (self->filter_entry));
+  if (text && *text) {
+    /* First Escape clears the filter; the bar stays open for the next
+       query (the F9 contract). */
+    gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
+    sidebar_apply_filter (self);
+    gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
+  } else {
+    /* Filter already empty: Escape dismisses the sidebar itself
+       instead of bouncing a second Escape off the window keymap. */
+    g_signal_emit (self, signals[SIGNAL_DISMISS_REQUESTED], 0);
+  }
   return FALSE;   /* let the event keep propagating */
 }
 
@@ -558,6 +566,15 @@ fw_sidebar_class_init (FwSidebarClass *klass)
                   G_SIGNAL_RUN_LAST,
                   0, NULL, NULL, NULL,
                   G_TYPE_NONE, 1, G_TYPE_INT);
+  /* Escape on an already-empty filter: the sidebar asks the window to
+     close it (the second-Escape-to-close contract the reflow sidebar's
+     stop-search comment assumed; now explicit on both sidebars). */
+  signals[SIGNAL_DISMISS_REQUESTED] =
+    g_signal_new ("dismiss-requested",
+                  G_TYPE_FROM_CLASS (klass),
+                  G_SIGNAL_RUN_LAST,
+                  0, NULL, NULL, NULL,
+                  G_TYPE_NONE, 0);
 }
 
 static void

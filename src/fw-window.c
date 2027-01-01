@@ -20,6 +20,7 @@
 #include "fw-search.h"
 #include "fw-cache.h"
 #include "fw-document.h"
+#include "fw-format.h"
 #include "fw-reflow-document.h"
 #include "fw-reflow-sidebar.h"
 #include "fw-webview.h"
@@ -73,7 +74,6 @@ struct _FwWindow {
    * `reflow_doc` is non-NULL while a reflow document is open, NULL
    * for fixed-layout; the search and sidebar routing consult it. */
   FwWebView            *webview;
-  gulong                webview_search_handler;
   GtkScrolledWindow    *sidebar_scroll; /* host for the active sidebar widget */
   GtkLabel             *reflow_page_label;  /* reading % (reflow, Phase 20) */
   FwSearch             *search;
@@ -622,6 +622,48 @@ sidebar_clicked (GtkButton *button, gpointer user_data)
   FwWindow *self = FW_WINDOW (user_data);
   gboolean visible = gtk_revealer_get_reveal_child (self->sidebar_revealer);
   gtk_revealer_set_reveal_child (self->sidebar_revealer, !visible);
+}
+
+/* Escape on an already-empty TOC filter: the active sidebar asks for
+ * its own dismissal (second-Escape contract made explicit). */
+static void
+on_sidebar_dismiss_requested (GtkWidget *sidebar G_GNUC_UNUSED,
+                              gpointer   user_data)
+{
+  FwWindow *self = FW_WINDOW (user_data);
+  gtk_revealer_set_reveal_child (self->sidebar_revealer, FALSE);
+}
+
+/* Document-only header controls follow the pipeline state (#77): an
+ * empty window shows a bare titlebar, a fixed-layout document shows
+ * the page/zoom controls, a reflow document shows the progress label
+ * and swapped nav glyphs. One definition instead of the construction /
+ * open / failed-open copies that drifted (the initial empty window
+ * used to show every document-only control). */
+static void
+fw_window_update_header_visible (FwWindow *self)
+{
+  gboolean doc    = self->document != NULL || self->reflow_doc != NULL;
+  gboolean fixed  = self->document != NULL;
+  gboolean reflow = self->reflow_doc != NULL;
+
+  if (self->page_entry)
+    gtk_widget_set_visible (GTK_WIDGET (self->page_entry), fixed);
+  if (self->zoom_entry) {
+    gtk_widget_set_visible (GTK_WIDGET (self->zoom_entry), fixed);
+    gtk_widget_set_visible (GTK_WIDGET (self->zoom_in_button), fixed);
+    gtk_widget_set_visible (GTK_WIDGET (self->zoom_out_button), fixed);
+  }
+  if (self->reflow_page_label)
+    gtk_widget_set_visible (GTK_WIDGET (self->reflow_page_label), reflow);
+  if (self->prev_page_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->prev_page_button), doc);
+  if (self->next_page_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->next_page_button), doc);
+  if (self->sidebar_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->sidebar_button), doc);
+  if (self->search_toggle)
+    gtk_widget_set_visible (GTK_WIDGET (self->search_toggle), doc);
 }
 
 /* Click-outside-to-dismiss for the floating TOC: when the sidebar is
@@ -1184,18 +1226,32 @@ on_print_draw_page (GtkPrintOperation *op, GtkPrintContext *ctx,
 static void
 fw_window_update_actions_enabled (FwWindow *self)
 {
-  GAction *print = g_action_map_lookup_action (G_ACTION_MAP (self), "print");
-  if (print && g_action_get_enabled (print) != (self->document != NULL))
-    g_simple_action_set_enabled (G_SIMPLE_ACTION (print),
-                                 self->document != NULL);
-  GAction *reload = g_action_map_lookup_action (G_ACTION_MAP (self), "reload");
-  if (reload && g_action_get_enabled (reload) != (self->file_path != NULL))
-    g_simple_action_set_enabled (G_SIMPLE_ACTION (reload),
-                                 self->file_path != NULL);
+  /* Per-pipeline honesty (#77): fixed-layout-only actions gate on
+     self->document (the MuPDF/DjVu/libarchive backends), properties
+     gates on any open document, reload on a path. */
+  gboolean has_fixed = self->document != NULL;
+  struct { const char *name; gboolean enabled; } gates[] = {
+    { "print",            has_fixed },
+    { "save-attachments", has_fixed },
+    { "zoom-fit-width",   has_fixed },
+    { "zoom-fit-page",    has_fixed },
+    { "invert-colors",    has_fixed },
+    { "rotate-cw",        has_fixed },
+    { "rotate-ccw",       has_fixed },
+    { "go-to-page",       has_fixed },
+    { "nav-back",         has_fixed },
+    { "nav-forward",      has_fixed },
+    { "properties",       self->document != NULL || self->reflow_doc != NULL },
+    { "reload",           self->file_path != NULL },
+    { "find",             self->document != NULL || self->reflow_doc != NULL },
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (gates); i++) {
+    GAction *a = g_action_map_lookup_action (G_ACTION_MAP (self),
+                                             gates[i].name);
+    if (a && g_action_get_enabled (a) != gates[i].enabled)
+      g_simple_action_set_enabled (G_SIMPLE_ACTION (a), gates[i].enabled);
+  }
   gboolean can_find = self->document != NULL || self->reflow_doc != NULL;
-  GAction *find = g_action_map_lookup_action (G_ACTION_MAP (self), "find");
-  if (find)
-    g_simple_action_set_enabled (G_SIMPLE_ACTION (find), can_find);
   gtk_widget_set_sensitive (GTK_WIDGET (self->search_toggle), can_find);
 }
 
@@ -1350,6 +1406,14 @@ on_reading_font_family_setting_changed (GSettings *settings,
   GtkWidget *font_dd = GTK_WIDGET (user_data);
   g_autofree char *family =
     g_settings_get_string (settings, "reading-font-family");
+  /* Empty (the default) reads as row 0: Crimson Pro IS the fallback
+     serif, so the picker shows the effective choice — otherwise a
+     preset/entry writing "" leaves the picker on a stale row and
+     clicking row 0 back never fires (#77). */
+  if (!family || !*family) {
+    gtk_drop_down_set_selected (GTK_DROP_DOWN (font_dd), 0);
+    return;
+  }
   for (guint i = 0; i < G_N_ELEMENTS (READING_FONT_FAMILIES); i++)
     if (g_strcmp0 (family, READING_FONT_FAMILIES[i]) == 0) {
       gtk_drop_down_set_selected (GTK_DROP_DOWN (font_dd), i);
@@ -1383,7 +1447,7 @@ static void act_reading_settings (GSimpleAction *a, GVariant *p, gpointer d)
 
   /* Appearance group — reading theme (EPUB / WebKit path) + publisher CSS. */
   GtkListBox *g_appear = fw_pref_group (page, "Appearance",
-    "Color theme for EPUB documents. Applies live.");
+    "Color theme for reflow documents. Applies live.");
 
   /* Theme dropdown; order matches ReadingTheme enum: system/light/sepia/dark. */
   const char *theme_labels[] = {
@@ -1475,9 +1539,11 @@ static void act_reading_settings (GSimpleAction *a, GVariant *p, gpointer d)
   gtk_widget_add_css_class (pre_desc, "dim-label");
   gtk_box_append (g_pre, pre_desc);
 
-  GtkBox *btn_box = GTK_BOX (gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8));
+  GtkBox *btn_box = GTK_BOX (gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0));
   gtk_widget_set_margin_top    (GTK_WIDGET (btn_box), 4);
   gtk_widget_set_halign        (GTK_WIDGET (btn_box), GTK_ALIGN_CENTER);
+  /* .linked joins the preset buttons into one bar; the box spacing
+     must be 0 or the CSS flat edges sit next to 8 px gaps (#77). */
   gtk_widget_add_css_class     (GTK_WIDGET (btn_box), "linked");
 
   struct { const char *id, *label; } presets[] = {
@@ -1523,6 +1589,7 @@ static void act_shortcuts (GSimpleAction *a, GVariant *p, gpointer d)
   add_shortcut_row (g_file, "Print", "<Control>p");
   add_shortcut_row (g_file, "Close window", "<Control>w");
   add_shortcut_row (g_file, "Quit",  "<Control>q");
+  add_shortcut_row (g_file, "Keyboard shortcuts", "<Control>question");
 
   GtkListBox *g_nav = fw_pref_group (page, "Navigation", NULL);
   add_shortcut_row (g_nav, "Next page",     "Page_Down");
@@ -1535,7 +1602,15 @@ static void act_shortcuts (GSimpleAction *a, GVariant *p, gpointer d)
 
   GtkListBox *g_zoom = fw_pref_group (page, "Zoom & Rotation", NULL);
   add_shortcut_row (g_zoom, "Zoom in",                  "<Control>plus");
+  add_shortcut_row (g_zoom, "Zoom in (US layout)",      "<Control>equal");
   add_shortcut_row (g_zoom, "Zoom out",                 "<Control>minus");
+  /* Scroll-wheel zoom is an event-controller gesture, not a plain
+     accelerator: carry the display text directly (#77). */
+  {
+    GtkWidget *lbl = gtk_label_new ("Ctrl+Scroll Up / Down");
+    gtk_widget_add_css_class (lbl, "dim-label");
+    gtk_list_box_append (g_zoom, fw_value_row ("Zoom (scroll wheel)", NULL, lbl));
+  }
   add_shortcut_row (g_zoom, "Actual size",              "<Control>0");
   add_shortcut_row (g_zoom, "Fit width",                "<Control>1");
   add_shortcut_row (g_zoom, "Fit page",                 "<Control>2");
@@ -1550,6 +1625,7 @@ static void act_shortcuts (GSimpleAction *a, GVariant *p, gpointer d)
   GtkListBox *g_view = fw_pref_group (page, "View", NULL);
   add_shortcut_row (g_view, "Toggle sidebar",   "F9");
   add_shortcut_row (g_view, "Fullscreen",       "F11");
+  add_shortcut_row (g_view, "Exit fullscreen",  "Escape");
   add_shortcut_row (g_view, "Hide chrome",      "F12");
   add_shortcut_row (g_view, "Invert colors",    "<Control>i");
   add_shortcut_row (g_view, "Reading ruler",    "F8");
@@ -2132,7 +2208,7 @@ fw_window_constructed (GObject *object)
   gtk_box_append (empty, empty_title);
 
   GtkWidget *empty_desc = gtk_label_new (
-    "Drop a PDF, DjVu, or CBZ file here, or use Ctrl+O.");
+    "Drop a PDF, DjVu, EPUB, comic archive, or any supported document here, or use Ctrl+O.");
   gtk_widget_add_css_class (empty_desc, "status-description");
   gtk_widget_add_css_class (empty_desc, "dim-label");
   gtk_box_append (empty, empty_desc);
@@ -2167,15 +2243,19 @@ fw_window_constructed (GObject *object)
   self->sidebar = g_object_ref_sink (fw_sidebar_new ());
   g_signal_connect (self->sidebar, "page-requested",
                     G_CALLBACK (on_sidebar_page_requested), self);
+  g_signal_connect (self->sidebar, "dismiss-requested",
+                    G_CALLBACK (on_sidebar_dismiss_requested), self);
   self->reflow_sidebar = g_object_ref_sink (fw_reflow_sidebar_new ());
   g_signal_connect (self->reflow_sidebar, "anchor-requested",
                     G_CALLBACK (on_reflow_sidebar_anchor_requested), self);
+  g_signal_connect (self->reflow_sidebar, "dismiss-requested",
+                    G_CALLBACK (on_sidebar_dismiss_requested), self);
 
   /* Keep the header bar's search count label fresh when WebKit's find
    * controller reports a new match total.  on_webview_search_changed
    * defers to update_search_count_label, which already knows how to
    * read out of self->webview while a reflow document is open. */
-  self->webview_search_handler = g_signal_connect_swapped (
+  g_signal_connect_swapped (
     self->webview, "search-changed",
     G_CALLBACK (update_search_count_label), self);
 
@@ -2291,8 +2371,10 @@ fw_window_constructed (GObject *object)
   g_action_map_add_action_entries (G_ACTION_MAP (self), win_entries,
                                    G_N_ELEMENTS (win_entries), self);
   /* Empty window: no document, no path — Print and Reload start
-     disabled (#45). */
+     disabled (#45) and the document-only header controls stay hidden
+     (#77). */
   fw_window_update_actions_enabled (self);
+  fw_window_update_header_visible (self);
 
   /* ── Stateful settings-backed action: Kinetic Scrolling toggle ──
    * g_settings_create_action returns a GAction whose state is bound
@@ -2573,10 +2655,13 @@ on_prefer_fixed_setting_changed (GSettings *settings, const char *key,
 {
   (void) settings; (void) key;
   FwWindow *self = FW_WINDOW (user_data);
-  /* Only reflow-eligible formats change pipeline; re-open the current
-   * document to apply. Dup the path first — fw_window_open_file clears
-   * self->file_path while tearing down the old document. */
-  if (self->file_path && fw_reflow_path_is_supported (self->file_path)) {
+  /* Only formats that can actually take the fixed pipeline change
+   * routing (TXT, Markdown, and .fb2.zip have no fixed backend and
+   * re-opening them here used to close the document with
+   * "Unsupported file type"); re-open the current document to apply.
+   * Dup the path first — fw_window_open_file clears self->file_path
+   * while tearing down the old document. */
+  if (self->file_path && fw_format_has_fixed (self->file_path)) {
     g_autofree char *path = g_strdup (self->file_path);
     fw_window_open_file (self, path);
   }
@@ -2747,6 +2832,11 @@ fw_window_close_active_document (FwWindow *self)
   }
 
   g_clear_pointer (&self->file_path, g_free);
+
+  /* The window is back to the empty state: bare titlebar + gated
+     actions (#77). */
+  fw_window_update_header_visible (self);
+  fw_window_update_actions_enabled (self);
 }
 
 /* Resolve the reading-theme setting (following the system light/dark
@@ -2883,23 +2973,17 @@ fw_window_open_reflow (FwWindow *self, const char *path)
   gtk_label_set_text (self->title_label, basename);
   gtk_widget_set_tooltip_text (GTK_WIDGET (self->title_label), path);
 
-  /* Reflow view doesn't expose page-count or zoom — hide the
-   * fixed-layout chrome and swap the page-nav arrows from
-   * vertical (scroll) to horizontal (page-turn) glyphs. */
-  if (self->page_entry)
-    gtk_widget_set_visible (GTK_WIDGET (self->page_entry), FALSE);
+  /* Reflow view doesn't expose page-count or zoom — the shared
+   * helper hides the fixed-layout chrome and shows the progress
+   * label; swap the page-nav arrows from vertical (scroll) to
+   * horizontal (page-turn) glyphs below. */
   if (self->reflow_page_label) {
     /* Reflow has no fixed pages; this slot carries the reading
      * percentage instead (updated by the webview's progress-changed
      * signal). Starts at 0% until the page's first position report. */
     gtk_label_set_text (self->reflow_page_label, "0%");
-    gtk_widget_set_visible (GTK_WIDGET (self->reflow_page_label), TRUE);
   }
-  if (self->zoom_entry) {
-    gtk_widget_set_visible (GTK_WIDGET (self->zoom_entry),    FALSE);
-    gtk_widget_set_visible (GTK_WIDGET (self->zoom_in_button),  FALSE);
-    gtk_widget_set_visible (GTK_WIDGET (self->zoom_out_button), FALSE);
-  }
+  fw_window_update_header_visible (self);
   if (self->prev_page_button) {
     gtk_button_set_icon_name (self->prev_page_button, "go-previous-symbolic");
     gtk_widget_set_tooltip_text (GTK_WIDGET (self->prev_page_button),
@@ -2990,9 +3074,15 @@ fw_window_open_file (FwWindow *self, const char *path)
    * toggle (prefer-fixed-layout) forces that fall-through up front. */
   gboolean prefer_fixed = self->settings &&
     g_settings_get_boolean (self->settings, "prefer-fixed-layout");
-  if (!prefer_fixed && fw_reflow_path_is_supported (path)) {
-    if (fw_window_open_reflow (self, path))
-      return;
+  /* The bypass applies only when the format actually has a fixed
+   * backend: routing TXT / Markdown / .fb2.zip at MuPDF under
+   * prefer-fixed-layout used to fail the open and drop the window to
+   * empty (those formats are reflow-only). */
+  if (!prefer_fixed || !fw_format_has_fixed (path)) {
+    if (fw_reflow_path_is_supported (path)) {
+      if (fw_window_open_reflow (self, path))
+        return;
+    }
   }
 
   /* Open new document (fixed-layout backend) */
@@ -3009,13 +3099,8 @@ fw_window_open_file (FwWindow *self, const char *path)
       gtk_stack_set_visible_child_name (self->content_stack, "empty");
     gtk_label_set_text (self->title_label, "Framework");
     gtk_widget_set_tooltip_text (GTK_WIDGET (self->title_label), NULL);
-    if (self->page_entry)
-      gtk_widget_set_visible (GTK_WIDGET (self->page_entry), FALSE);
-    if (self->zoom_entry) {
-      gtk_widget_set_visible (GTK_WIDGET (self->zoom_entry),      FALSE);
-      gtk_widget_set_visible (GTK_WIDGET (self->zoom_in_button),  FALSE);
-      gtk_widget_set_visible (GTK_WIDGET (self->zoom_out_button), FALSE);
-    }
+    fw_window_update_header_visible (self);
+    fw_window_update_actions_enabled (self);
     /* Reflow chrome must reset too: the closed document may have been
      * an EPUB (auto-reload of a file that stopped parsing is exactly
      * this path), and a stale "N%" label and turn-page arrows would
@@ -3192,6 +3277,11 @@ fw_window_open_file (FwWindow *self, const char *path)
   FwTocNode *toc = fw_document_get_toc (self->document);
   fw_sidebar_set_toc (self->sidebar, toc);
   fw_toc_node_free (toc);
+
+  /* Restore the full fixed-layout header + honest action gates (#77):
+     construction starts the window bare, so every open must re-apply. */
+  fw_window_update_header_visible (self);
+  fw_window_update_actions_enabled (self);
 }
 
 /* ── GObject boilerplate ──────────────────────────────────────────── */

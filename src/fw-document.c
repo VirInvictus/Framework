@@ -329,16 +329,13 @@ fw_document_new_for_path (const char *path, GError **error)
 {
   g_return_val_if_fail (path != NULL, NULL);
 
-  /* Suffix detection reads the basename only: a path like
+  /* Suffix detection reads the basename only (a path like
    * "/some.dir/noext" carries no extension, and reporting ".dir/noext"
-   * as one is wrong. */
+   * as one is wrong). There is NO early no-extension return here:
+   * classify_file's sniff fallback decides, so an extensionless file
+   * whose content matches a supported format still opens (#84). */
   g_autofree char *base = g_path_get_basename (path);
   const char *dot = strrchr (base, '.');
-  if (!dot) {
-    g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                 "Cannot determine file type: no extension");
-    return NULL;
-  }
 
   FwDocument *doc = NULL;
   const char *backend_label;
@@ -353,9 +350,11 @@ fw_document_new_for_path (const char *path, GError **error)
    * DjVuLibre is its own library. FB2.ZIP, TXT, and Markdown have no
    * fixed-layout branch: the unsupported-extension error below is their
    * documented behavior when the reflow pipeline is bypassed. */
-  switch (fw_format_classify (path)
-            ? fw_format_classify (path)->fixed
-            : FW_FIXED_NONE) {
+  /* classify_file (not classify): an extensionless file that sniffs
+     as a supported document routes to the same backend its suffixed
+     twin would get. */
+  const FwFormatInfo *fmt_row = fw_format_classify_file (path);
+  switch (fmt_row ? fmt_row->fixed : FW_FIXED_NONE) {
   case FW_FIXED_MUPDF_PDF:
     doc = FW_DOCUMENT (fw_document_pdf_new ());
     backend_label = "PDF (MuPDF)";
@@ -383,7 +382,9 @@ fw_document_new_for_path (const char *path, GError **error)
   case FW_FIXED_NONE:
   default:
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                 "Unsupported file type: %s", dot);
+                 dot ? "Unsupported file type: %s"
+                     : "Cannot determine file type: no extension",
+                 dot);
     return NULL;
   }
 

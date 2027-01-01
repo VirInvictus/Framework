@@ -15,7 +15,6 @@ struct _FwReflowDocumentTxt {
   char        *text;       /* decoded UTF-8 body (owned) */
   GListStore  *toc;        /* GListStore<FwReflowTocItem> — empty for TXT */
   GHashTable  *metadata;   /* gchar* → gchar* */
-  char        *path;
 };
 
 static void fw_reflow_document_txt_iface_init (FwReflowDocumentInterface *iface);
@@ -25,8 +24,6 @@ G_DEFINE_FINAL_TYPE_WITH_CODE (FwReflowDocumentTxt,
                                G_TYPE_OBJECT,
                                G_IMPLEMENT_INTERFACE (FW_TYPE_REFLOW_DOCUMENT,
                                                       fw_reflow_document_txt_iface_init))
-
-/* ── Encoding normalization ───────────────────────────────────────── */
 
 /* ── Paragraph emitter ────────────────────────────────────────────── */
 
@@ -112,7 +109,6 @@ txt_open (FwReflowDocument *doc, const char *path, GError **error)
   }
 
   self->text = g_steal_pointer (&utf8);
-  self->path = g_strdup (path);
 
   /* Minimal metadata — filename + byte size. */
   if (!self->metadata)
@@ -151,18 +147,14 @@ txt_produce_html (FwReflowDocument *doc, const char *doc_id,
   const char *title = self->metadata
                         ? g_hash_table_lookup (self->metadata, "title") : NULL;
 
-  GString *out = g_string_new ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">");
-  if (title && *title) {
-    g_autofree char *e = g_markup_escape_text (title, -1);
-    g_string_append_printf (out, "<title>%s</title>", e);
-  }
-  g_string_append (out, "<style>");
-  g_string_append (out, fw_reflow_reading_css ());
-  g_string_append (out, "</style></head><body><section data-spine=\"0\">");
+  GString *out = g_string_new (NULL);
+  fw_reflow_html_open_shell (out, NULL, title, NULL);
+  g_string_append (out, "<section data-spine=\"0\">");
 
   emit_paragraphs (out, self->text);
 
-  g_string_append (out, "</section></body></html>");
+  g_string_append (out, "</section>");
+  fw_reflow_html_close_shell (out);
   if (out_images) *out_images = NULL;
   *out_html = g_string_free (out, FALSE);
   return TRUE;
@@ -186,7 +178,6 @@ fw_reflow_document_txt_finalize (GObject *object)
   g_clear_pointer (&self->text, g_free);
   g_clear_object (&self->toc);
   g_clear_pointer (&self->metadata, g_hash_table_unref);
-  g_clear_pointer (&self->path, g_free);
   G_OBJECT_CLASS (fw_reflow_document_txt_parent_class)->finalize (object);
 }
 

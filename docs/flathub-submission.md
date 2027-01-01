@@ -27,9 +27,11 @@ single source; the Flathub repo (not yet created) will carry its copy.
 
 ## Already in the tree (no action needed at submission time)
 
-- Manifest is `type: git` + `tag:` on the GitHub repo; the tag rides
-  every release commit (each release bumps it; it pins `v1.0.17`
-  as of this update), with `x-checker-data` on the framework git
+- Manifest is `type: git` + `tag:` + `commit:` on the GitHub repo;
+  both ride every release commit (each release bumps them; they pin
+  `v1.0.17` as of this update: `commit:` is the tagged commit, and
+  flatpak-builder-lint requires the pair, #76), with
+  `x-checker-data` on the framework git
   source (`^v[\d.]+$` tag pattern) and the MuPDF archive source
   (html checker against the mupdf.com archive index), so the Flathub
   bot proposes version bumps.

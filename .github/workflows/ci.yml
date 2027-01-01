@@ -47,9 +47,20 @@ jobs:
             libarchive-devel \
             fontconfig-devel \
             libxml2-devel \
-            webkitgtk6.0-devel
+            webkitgtk6.0-devel \
+            desktop-file-utils \
+            appstream
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Metadata validation (#76): the release-adjacent files are checked
+      # by CI, not only by hand on the release day.
+      - name: metadata validation (desktop + AppStream)
+        run: |
+          desktop-file-validate data/io.github.virinvictus.framework.desktop.in || \
+            { cp data/io.github.virinvictus.framework.desktop.in /tmp/fw.desktop; \
+              desktop-file-validate /tmp/fw.desktop; }
+          appstreamcli validate --no-net data/io.github.virinvictus.framework.metainfo.xml.in
 
       # Configure + compile the full C17 app, and build the stress/bench
       # harness so harness breakage shows up here instead of at release
@@ -152,8 +163,14 @@ jobs:
           # shipped app keeps its own posture (see src/main.c).
           WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: 1
           WEBKIT_DISABLE_DMABUF_RENDERER: 1
-        # regress-window-seams stays out: its full-WebView case crashes in
+        # The reflow-seams half stays out: its full-WebView case crashes in
           # this container (see tests/stress/meson.build). It runs on
-          # desktop sessions; the display-gated phase20 cases and the
-          # WebKit restore net run here.
-        run: dbus-run-session -- meson test -C builddir --verbose regress-phase20 regress-webview-anchor
+          # desktop sessions; the fixed-layout half is WebKit-free and
+          # runs here, along with the display-gated phase20 cases and
+          # the WebKit restore net (#76).
+        run: |
+          dbus-run-session -- meson test -C builddir --verbose regress-phase20 regress-webview-anchor
+          # The fixed-layout window seams are WebKit-free: they run under
+          # this display too (the WebKit reflow half is desktop-only).
+          dbus-run-session -- meson test -C builddir --verbose \
+            regress-window-seams --test-args '-p /window/fixed-seams'

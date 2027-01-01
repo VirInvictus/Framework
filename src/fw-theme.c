@@ -77,7 +77,6 @@ palette_css (const Palette *p)
     "@define-color card_shade_color %s;\n"
     "@define-color headerbar_bg_color %s;\n"
     "@define-color headerbar_fg_color %s;\n"
-    "@define-color headerbar_border_color %s;\n"
     "@define-color headerbar_backdrop_color %s;\n"
     "@define-color popover_bg_color %s;\n"
     "@define-color popover_fg_color %s;\n"
@@ -86,7 +85,6 @@ palette_css (const Palette *p)
     "@define-color sidebar_bg_color %s;\n"
     "@define-color sidebar_fg_color %s;\n"
     "@define-color sidebar_backdrop_color %s;\n"
-    "@define-color sidebar_border_color %s;\n"
     "@define-color accent_color %s;\n"
     "@define-color accent_bg_color %s;\n"
     "@define-color accent_fg_color %s;\n"
@@ -98,10 +96,10 @@ palette_css (const Palette *p)
     p->window_bg, p->window_fg,
     p->view_bg, p->view_fg,
     p->card_bg, p->card_fg, p->card_shade,
-    p->headerbar_bg, p->headerbar_fg, p->headerbar_fg, p->window_bg,
+    p->headerbar_bg, p->headerbar_fg, p->window_bg,
     p->popover_bg, p->popover_fg,
     p->dialog_bg, p->dialog_fg,
-    p->sidebar_bg, p->sidebar_fg, p->window_bg, p->borders,
+    p->sidebar_bg, p->sidebar_fg, p->window_bg,
     p->accent, p->accent, p->accent_fg,
     p->success, p->warning, p->error, p->error,
     p->borders);

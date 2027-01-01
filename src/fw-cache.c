@@ -81,7 +81,6 @@ typedef struct {
  * Populated lazily by render workers and evicted with the priority window; negligible RAM cost, eliminates disk I/O on render. */
 typedef struct {
   gpointer handle;   /* backend page object from fw_document_open_page() */
-  guint    render_gen;
 } ParsedEntry;
 
 typedef struct {
@@ -120,7 +119,6 @@ struct _FwCache {
   int            scale_factor; /* device pixel ratio for HiDPI rendering */
 
   /* Velocity and queuing */
-  double         velocity;
   FwRenderState  render_state;
 
   /* Priority state */
@@ -480,7 +478,6 @@ render_worker (gpointer data, gpointer user_data)
         /* Cache our new handle */
         ParsedEntry *pe = g_new0 (ParsedEntry, 1);
         pe->handle     = new_handle;
-        pe->render_gen  = job->render_gen;
         g_hash_table_insert (self->parsed,
                               GINT_TO_POINTER (job->page), pe);
         parsed_handle = new_handle;
@@ -954,7 +951,6 @@ fw_cache_set_velocity (FwCache *self, double velocity)
 
   g_mutex_lock (&self->lock);
 
-  self->velocity = velocity;
   FwRenderState new_state;
   if (velocity > 1.5)
     new_state = FW_RENDER_STATE_SCRUBBING;

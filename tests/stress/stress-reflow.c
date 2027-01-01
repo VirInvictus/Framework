@@ -549,7 +549,9 @@ static const char MINIMAL_FB2[] =
   "<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\"\n"
   "             xmlns:l=\"http://www.gribuser.ru/xml/fictionbook/2.0/link\">\n"
   "  <description><title-info>"
-  "<book-title>Fixture FB2 Book</book-title></title-info></description>\n"
+  "<book-title>Fixture FB2 Book</book-title>"
+  "<coverpage><image l:href=\"#img1.png\"/></coverpage>"
+  "</title-info></description>\n"
   "  <body>\n"
   "    <section>\n"
   "      <title><p>Chapter One</p></title>\n"
@@ -599,6 +601,13 @@ test_fb2_document (void)
                          "fb2 image was not rewritten to the framework-img scheme");
     fail += expect_true (images && g_hash_table_size (images) > 0,
                          "fb2 binary image missing from the image table");
+    /* The reading stylesheet carries its publisher-styles toggle id in
+       every backend (#68), and a description/coverpage image leads
+       the book as a cover section (#78). */
+    fail += expect_true (strstr (html, "<style id=\"fw-reading-css\">") != NULL,
+                         "fb2 reading-css id missing");
+    fail += expect_true (strstr (html, "class=\"cover\"") != NULL,
+                         "fb2 coverpage did not produce a cover section");
     GHashTable *meta = fw_reflow_document_get_metadata (doc);
     if (!meta || !g_hash_table_lookup (meta, "title") ||
         strcmp (g_hash_table_lookup (meta, "title"),
@@ -1005,23 +1014,31 @@ test_epub_caps (void)
 
 static const char PUB_UID[] = "urn:uuid:12345678-1234-1234-1234-123456789abc";
 
+/* Namespace-prefixed tags (opf:), a whitespace-delimited properties
+ * token ("nav" inside "navdoc toc"? no: "nav toc navdoc" would match
+ * all three; use exactly that to prove token matching), and an SVG
+ * cover image (#78). */
 static const char PUB_OPF[] =
   "<?xml version=\"1.0\"?>\n"
-  "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" "
+  "<opf:package xmlns:opf=\"http://www.idpf.org/2007/opf\" version=\"2.0\" "
     "unique-identifier=\"uid\">\n"
-  "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
+  "  <opf:metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n"
   "    <dc:identifier id=\"uid\">urn:uuid:12345678-1234-1234-1234-123456789abc</dc:identifier>\n"
   "    <dc:title>Publisher CSS Fixture</dc:title>\n"
-  "  </metadata>\n"
-  "  <manifest>\n"
-  "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
-  "    <item id=\"ch2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
-  "    <item id=\"css\" href=\"styles/main.css\" media-type=\"text/css\"/>\n"
-  "    <item id=\"fnt\" href=\"fonts/test.otf\" media-type=\"font/otf\"/>\n"
-  "    <item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n"
-  "  </manifest>\n"
-  "  <spine toc=\"ncx\"><itemref idref=\"ch1\"/><itemref idref=\"ch2\"/></spine>\n"
-  "</package>\n";
+  "  </opf:metadata>\n"
+  "  <opf:manifest>\n"
+  "    <opf:item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+  "    <opf:item id=\"ch2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/>\n"
+  "    <opf:item id=\"css\" href=\"styles/main.css\" media-type=\"text/css\"/>\n"
+  "    <opf:item id=\"fnt\" href=\"fonts/test.otf\" media-type=\"font/otf\"/>\n"
+  "    <opf:item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n"
+  "    <opf:item id=\"svgcov\" href=\"cover.svg\" media-type=\"image/svg+xml\"/>\n"
+  "    <opf:item id=\"nav\" href=\"toc.xhtml\" media-type=\"application/xhtml+xml\" "
+      "properties=\"nav navdoc\"/>\n"
+  "  </opf:manifest>\n"
+  "  <opf:spine toc=\"ncx\"><opf:itemref idref=\"ch1\"/>"
+      "<opf:itemref idref=\"ch2\"/></opf:spine>\n"
+  "</opf:package>\n";
 
 static const char PUB_NCX[] =
   "<?xml version=\"1.0\"?>\n"
@@ -1036,12 +1053,13 @@ static const char PUB_NCX[] =
 
 static const char PUB_CH1[] =
   "<html><head>"
-  "<link rel=\"stylesheet\" href=\"styles/main.css\"/>"
+  "<link rel=\"stylesheet prefetch\" href=\"styles/main.css?v=4.7.0\"/>"
   "</head><body>\n"
   "<p id=\"note1\">Note one target.</p>\n"
   "<a href=\"#note1\">same-file link</a>\n"
   "<a href=\"ch2.xhtml#target\">cross-file fragment</a>\n"
   "<a href=\"ch2.xhtml\">cross-file chapter</a>\n"
+  "<svg width=\"1\" height=\"1\"><image xlink:href=\"cover.svg\"/></svg>\n"
   "</body></html>\n";
 
 static const char PUB_CH2[] =
@@ -1133,6 +1151,8 @@ test_publisher_css (void)
     zip_add (a, "OEBPS/toc.ncx", PUB_NCX) &&
     zip_add (a, "OEBPS/ch1.xhtml", PUB_CH1) &&
     zip_add (a, "OEBPS/ch2.xhtml", PUB_CH2) &&
+    zip_add (a, "OEBPS/cover.svg",
+             "<svg xmlns='http://www.w3.org/2000/svg'></svg>") &&
     zip_add (a, "OEBPS/styles/main.css", PUB_CSS);
   if (wrote) {
     struct archive_entry *e = archive_entry_new ();
@@ -1160,11 +1180,21 @@ test_publisher_css (void)
              error ? error->message : "(null)");
     fail = 1;
   } else {
-    /* Publisher stylesheet link, served by path, deduped to one. */
+    /* Publisher stylesheet link, served by path, deduped to one. The
+     * fixture's link carries a cache-buster query (?v=4.7.0) and a
+     * multi-token rel: both must strip/match (#78). */
     const char *sheet =
       "href=\"framework-img://pub/res/OEBPS/styles/main.css\"";
     fail += pub_check (count_occurrences (html, sheet) == 1,
                        "stylesheet <link> missing or not deduped");
+    /* SVG <image> cover rewrite (#78): the resolver reads xlink:href
+     * and rewrites it in place. */
+    fail += pub_check (strstr (html,
+      "framework-img://pub/svgcov") != NULL,
+      "svg <image> href not rewritten to framework-img");
+    /* The rewrite must replace in place, not add a duplicate attr. */
+    fail += pub_check (strstr (html, "xlink:href=\"cover.svg\"") == NULL,
+      "raw svg href survived");
     /* Id namespacing + href rewriting. */
     fail += pub_check (strstr (html, "id=\"s0-note1\"") != NULL,
                        "chapter id not namespaced");
@@ -1519,6 +1549,274 @@ test_format_routing (void)
   return fail;
 }
 
+/* ── Synthetic MOBI (corpus-free; #76) ───────────────────────────── *
+ *
+ * CI has zero coverage for the MOBI reflow backend: the .mobi samples
+ * live only in the gitignored corpus. This section hand-builds a
+ * minimal valid KF7 MOBI (PalmDB header, record 0 with PalmDOC + MOBI
+ * headers, one text record carrying filepos-marked chapter headings)
+ * and drives the whole pipeline: factory open, produce_html,
+ * get_metadata, and get_toc. The byte layout mirrors the proven
+ * synthetic shapes in regress-final-audit.c. */
+
+static void
+mobi_synth_be16 (GString *s, guint v)
+{
+  g_string_append_printf (s, "%c%c",
+    (char) ((v >> 8) & 0xff), (char) (v & 0xff));
+}
+
+static void
+mobi_synth_be32 (GString *s, guint32 v)
+{
+  g_string_append_printf (s, "%c%c%c%c",
+    (char) ((v >> 24) & 0xff), (char) ((v >> 16) & 0xff),
+    (char) ((v >> 8) & 0xff), (char) (v & 0xff));
+}
+
+static char *
+write_mobi_synth (const char *dir, const char *filename)
+{
+  /* Text record: filepos anchors point INTO this record's bytes
+     (KF7 TOC convention), so the offsets match the markup. */
+  const char *body =
+    "<html><body>"
+    "<h2 filepos=12>Chapter One</h2>"
+    "<p>Synthetic reader body text.</p>"
+    "<h2 filepos=77>Chapter Two</h2>"
+    "<p>More synthetic text.</p>"
+    "</body>"
+    /* KF7 TOC entries come from <guide><reference type="toc">, not
+       the headings. */
+    "<guide>"
+    "<reference type=\"toc\" filepos=12 title=\"Chapter One\"/>"
+    "<reference type=\"toc\" filepos=77 title=\"Chapter Two\"/>"
+    "</guide></html>";
+  gsize body_len = strlen (body);
+
+  /* Record 0: PalmDOC header + MOBI header (the minimal subset the
+     parser reads; header length 24 covers the fields up to KF7). */
+  GString *r0 = g_string_new (NULL);
+  mobi_synth_be16 (r0, 1);         /* compression: none */
+  mobi_synth_be16 (r0, 0);         /* unused */
+  mobi_synth_be32 (r0, body_len);  /* text length */
+  mobi_synth_be16 (r0, 1);         /* text record count */
+  mobi_synth_be16 (r0, 4096);      /* record size */
+  mobi_synth_be16 (r0, 0);         /* encryption: none */
+  mobi_synth_be16 (r0, 0);         /* unknown; PalmDOC header ends */
+  g_string_append_len (r0, "MOBI", 4);
+  mobi_synth_be32 (r0, 24);        /* MOBI header length */
+  mobi_synth_be32 (r0, 2);         /* type: book */
+  mobi_synth_be32 (r0, 65001);     /* encoding: UTF-8 */
+  mobi_synth_be32 (r0, 7);         /* unique-id */
+  mobi_synth_be32 (r0, 6);         /* file version: KF7 */
+  g_assert_cmpuint (r0->len, ==, 40);
+
+  GString *f = g_string_new (NULL);
+  g_string_append_len (f, "Synthetic MOBI", 15);  /* name area, NUL-padded */
+  while (f->len < 60)
+    g_string_append_c (f, '\0');
+  g_string_append_len (f, "BOOKMOBI", 8);
+  mobi_synth_be32 (f, 0);            /* created/modified (compact, unused) */
+  mobi_synth_be32 (f, 0);            /* backup/appinfo (compact, unused) */
+  mobi_synth_be16 (f, 2);            /* record count */
+  /* Record list: two entries of (offset u32, attr u8 + unique-id u24). */
+  mobi_synth_be32 (f, 94);           /* record 0 offset */
+  mobi_synth_be32 (f, 0x000001);     /* attr 0 + uid 1 */
+  mobi_synth_be32 (f, 94 + r0->len); /* record 1 offset */
+  mobi_synth_be32 (f, 0x000002);     /* attr 0 + uid 2 */
+  g_assert_cmpuint (f->len, ==, 94);
+  g_string_append_len (f, r0->str, r0->len);
+  g_string_append_len (f, body, body_len);
+
+  g_autofree char *path = g_build_filename (dir, filename, NULL);
+  g_assert_true (g_file_set_contents (path, f->str, f->len, NULL));
+  g_string_free (r0, TRUE);
+  g_string_free (f, TRUE);
+  return g_steal_pointer (&path);
+}
+
+static int
+test_mobi_synth (void)
+{
+  int fail = 0;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-mobi-XXXXXX", NULL);
+  if (!dir) {
+    fprintf (stderr, "  FAIL mobi-synth: tmp dir\n");
+    return 1;
+  }
+  g_autofree char *path = write_mobi_synth (dir, "synthetic.mobi");
+
+  g_autoptr (GError) error = NULL;
+  FwReflowDocument *doc =
+    fw_reflow_document_new_for_path (path, &error);
+  if (pub_check (doc != NULL, "synthetic MOBI refused by the factory")) {
+    fail++;
+    g_unlink (path);
+    g_rmdir (dir);
+    return fail;
+  }
+
+  char *html = NULL;
+  GHashTable *images = NULL;
+  if (!fw_reflow_document_produce_html (doc, "synth", &html, &images,
+                                        &error)) {
+    fprintf (stderr, "  FAIL mobi-synth: produce_html: %s\n",
+             error ? error->message : "(null)");
+    fail++;
+  } else {
+    fail += pub_check (strstr (html, "Synthetic reader body text.") != NULL,
+                       "synthetic MOBI body missing from produce_html");
+    /* The filepos TOC markers must be injected so anchor jumps work. */
+    fail += pub_check (strstr (html, "filepos_") != NULL,
+                       "filepos markers not injected");
+    g_free (html);
+    if (images) g_hash_table_unref (images);
+  }
+
+  GHashTable *meta = fw_reflow_document_get_metadata (doc);
+  fail += pub_check (meta != NULL && g_hash_table_lookup (meta, "title"),
+                     "synthetic MOBI metadata missing title");
+  fail += pub_check (meta != NULL &&
+                     g_strcmp0 (g_hash_table_lookup (meta, "format"),
+                                "Mobipocket (KF7)") == 0,
+                     "synthetic MOBI format row wrong");
+
+  GListModel *toc = fw_reflow_document_get_toc (doc);
+  fail += pub_check (toc != NULL &&
+                     g_list_model_get_n_items (toc) == 2,
+                     "synthetic MOBI filepos TOC should hold two chapters");
+
+  g_object_unref (doc);
+  g_unlink (path);
+  g_rmdir (dir);
+  if (fail > 0)
+    fprintf (stderr, "  mobi-synth (synthetic): FAIL\n");
+  else
+    printf ("  mobi-synth (synthetic): ok\n");
+  return fail;
+}
+
+
+/* ── #68/#84 pins (synthetic, corpus-free) ────────────────────────── *
+ *
+ * The shell helper's id="fw-reading-css" in every backend, the
+ * bytes_to_utf8 embedded-NUL contract, and the content-sniffing
+ * fallback's accept/refuse edges. */
+
+static int
+test_shell_utf8_sniff_pins (void)
+{
+  int fail = 0;
+  g_autoptr (GError) error = NULL;
+  g_autofree char *dir = g_dir_make_tmp ("fw-stress-pins-XXXXXX", &error);
+  if (!dir) {
+    fprintf (stderr, "  FAIL pins: tmp dir\n");
+    return 1;
+  }
+
+  /* (a) reading-css id: TXT and Markdown emit it (FB2 and EPUB are
+   * pinned in their own sections). */
+  struct { const char *name, *body; } shell_docs[] = {
+    { "a.txt", "Pin prose body.\n" },
+    { "b.md", "# Pin heading\n\nPin prose body.\n" },
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS (shell_docs); i++) {
+    g_autofree char *p = g_build_filename (dir, shell_docs[i].name, NULL);
+    g_assert_true (g_file_set_contents (p, shell_docs[i].body, -1, NULL));
+    FwReflowDocument *doc = fw_reflow_document_new_for_path (p, &error);
+    char *html = NULL;
+    GHashTable *images = NULL;
+    if (!doc || !fw_reflow_document_produce_html (doc, "pins", &html,
+                                                  &images, &error)) {
+      fprintf (stderr, "  FAIL pins: %s produce_html: %s\n",
+               shell_docs[i].name, error ? error->message : "(null)");
+      fail++;
+      g_clear_error (&error);
+    } else {
+      fail += pub_check (strstr (html, "<style id=\"fw-reading-css\">") != NULL,
+                         "reading-css id missing (shell_docs)");
+      fail += pub_check (strstr (html, "Pin prose body.") != NULL,
+                         "body lost (shell_docs)");
+      g_free (html);
+      if (images) g_hash_table_unref (images);
+      g_object_unref (doc);
+    }
+    g_unlink (p);
+  }
+
+  /* (b) bytes_to_utf8 embedded-NUL contract (#68). */
+  {
+    /* Valid UTF-8 with an interior NUL: must stay UTF-8, NUL gone,
+     * nothing truncated. */
+    const char *in = "caf\xc3\xa9\0" "after";  /* 11 bytes */
+    g_autofree char *out = fw_reflow_bytes_to_utf8 (in, 11);
+    fail += pub_check (g_strcmp0 (out, "caf\xc3\xa9" "after") == 0,
+                       "utf8+NUL mojibaked or truncated");
+  }
+  {
+    const char *in = "a\0b";
+    g_autofree char *out = fw_reflow_bytes_to_utf8 (in, 3);
+    fail += pub_check (g_strcmp0 (out, "ab") == 0,
+                       "plain NUL strip wrong");
+  }
+  {
+    /* Latin-1 input whose converted form embeds a NUL: the strip must
+     * run over bytes_written, not strlen. */
+    const char in[] = "x\0y";
+    g_autofree char *out = fw_reflow_bytes_to_utf8 (in, 3);
+    fail += pub_check (g_strcmp0 (out, "xy") == 0,
+                       "latin1+NUL truncated at the NUL");
+  }
+
+  /* (c) content-sniffing fallback (#84): suffix files keep exact
+   * routing; extensionless supported files sniff through; generic
+   * content stays refused. */
+  {
+    /* Extensionless PDF (real magic). */
+    g_autofree char *pdf = g_build_filename (dir, "synth-pdf", NULL);
+    write_minimal_pdf (pdf, 1);
+    g_clear_error (&error);
+    FwDocument *doc = fw_document_new_for_path (pdf, &error);
+    if (!doc)
+      fprintf (stderr, "  sniff DEBUG: extensionless PDF error: %s\n",
+               error ? error->message : "(null)");
+    fail += pub_check (doc != NULL,
+                       "extensionless PDF refused (sniff fallback)");
+    if (doc) {
+      fail += pub_check (fw_document_get_page_count (doc) == 1,
+                         "extensionless PDF wrong page count");
+      g_object_unref (doc);
+    }
+    g_unlink (pdf);
+
+    /* Extensionless TXT: text/plain is EXCLUDED from sniffing, so an
+     * extensionless text file stays unrecognized (Option A). */
+    g_autofree char *txt = g_build_filename (dir, "notes", NULL);
+    g_assert_true (g_file_set_contents (txt, "plain text", -1, NULL));
+    FwDocument *tdoc = fw_document_new_for_path (txt, &error);
+    fail += pub_check (tdoc == NULL,
+                       "extensionless text/plain opened (must be excluded)");
+    g_clear_error (&error);
+    g_unlink (txt);
+
+    /* Junk binary: nothing sniffs. */
+    g_autofree char *junk = g_build_filename (dir, "blob", NULL);
+    g_assert_true (g_file_set_contents (junk, "\x7f" "ELF-junk-not-really", 20, NULL));
+    FwDocument *jdoc = fw_document_new_for_path (junk, &error);
+    fail += pub_check (jdoc == NULL, "junk binary sniffed as something");
+    g_clear_error (&error);
+    g_unlink (junk);
+  }
+
+  (void) g_rmdir (dir);
+  if (fail > 0)
+    fprintf (stderr, "  shell/utf8/sniff pins (synthetic): FAIL\n");
+  else
+    printf ("  shell/utf8/sniff pins (synthetic): ok\n");
+  return fail;
+}
+
 int
 main (int argc, char **argv)
 {
@@ -1566,6 +1864,12 @@ main (int argc, char **argv)
   processed++;
 
   failures += test_format_routing ();
+  processed++;
+
+  failures += test_mobi_synth ();
+  processed++;
+
+  failures += test_shell_utf8_sniff_pins ();
   processed++;
 
   printf ("done: processed=%d failures=%d\n", processed, failures);

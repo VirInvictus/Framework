@@ -157,8 +157,12 @@ test_document_search (FwWindow *win, gboolean reflow)
  * the auto-reload recovery net: a failed auto-reload must keep the
  * file watch armed so the next valid replacement reopens (#47). */
 
+/* Empty-window pins + the fixed-layout open/close cycle + the #47
+ * auto-reload recovery net: everything here is MuPDF-only and runs
+ * under any GTK display, including CI's Xvfb job (which runs this path
+ * with -p). */
 static void
-test_window_print_reload_seams (void)
+test_window_fixed_seams (void)
 {
   if (!have_display) {
     g_test_skip ("GTK display unavailable");
@@ -169,49 +173,32 @@ test_window_print_reload_seams (void)
   gtk_window_present (GTK_WINDOW (win));
   pump_main (200);
 
-  /* Empty window: both actions disabled (#45). */
+  /* Empty window: document-only actions disabled (#45, #77 gates). */
   g_assert_false (window_action_enabled (win, "print"));
   g_assert_false (window_action_enabled (win, "reload"));
   g_assert_false (window_action_enabled (win, "find"));
+  g_assert_false (window_action_enabled (win, "properties"));
+  g_assert_false (window_action_enabled (win, "save-attachments"));
   g_assert_false (window_consumes_arrow (win, GDK_KEY_Down, 0));
 
   g_autofree char *dir = g_dir_make_tmp ("fw-regress-winseam-XXXXXX", NULL);
   g_autofree char *pdf = g_build_filename (dir, "doc.pdf", NULL);
-  g_autofree char *txt = g_build_filename (dir, "doc.txt", NULL);
-  g_assert_true (g_file_set_contents (txt,
-    "# Seam fixture\n\nPlain reflow body.\n", -1, NULL));
 
-  /* Fixed-layout open: both enabled. */
+  /* Fixed-layout open: fixed actions enabled, reflow-only ones not. */
   write_minimal_pdf (pdf, 1);
   fw_window_open_file (win, pdf);
   pump_main (300);
   g_assert_true (window_action_enabled (win, "print"));
   g_assert_true (window_action_enabled (win, "reload"));
+  g_assert_true (window_action_enabled (win, "properties"));
+  g_assert_true (window_action_enabled (win, "save-attachments"));
+  g_assert_true (window_action_enabled (win, "find"));
   test_document_search (win, FALSE);
 
-  /* Reflow open: Print honestly disabled, Reload available (#45).
-   * WebKit's activity timer queries the display's keyboard seat when a
-   * WebView exists, and a headless compositor announces no seat, so
-   * this half of the pin needs a seat-capable display; the fixed-
-   * layout half below runs anywhere. */
-  gboolean has_seat =
-    gdk_display_get_default_seat (gdk_display_get_default ()) != NULL;
-  if (has_seat)
-    {
-      fw_window_open_file (win, txt);
-      pump_main (300);
-      g_assert_false (window_action_enabled (win, "print"));
-      g_assert_true (window_action_enabled (win, "reload"));
-      test_document_search (win, TRUE);
-    }
-  else
-    g_test_message ("reflow print-disable pin skipped: no keyboard seat "
-                    "on this display");
-
-  /* #47: the file watch must survive a failed auto-reload. Switch
-     back to the PDF, overwrite it with garbage (an editor mid-write),
-     and let the auto-reload drop the window to empty — then a valid
-     replacement at the SAME path must reopen automatically, twice. */
+  /* #47: the file watch must survive a failed auto-reload. Overwrite
+     the PDF with garbage (an editor mid-write), and let the
+     auto-reload drop the window to empty — then a valid replacement
+     at the SAME path must reopen automatically, twice. */
   fw_window_open_file (win, pdf);
   pump_main (300);
   g_assert_true (window_action_enabled (win, "print"));
@@ -249,6 +236,48 @@ test_window_print_reload_seams (void)
   gtk_window_destroy (GTK_WINDOW (win));
   g_object_unref (win);
   (void) g_remove (pdf);
+  g_rmdir (dir);
+}
+
+/* The WebKit half: Print honestly disabled on a reflow window while
+ * Reload and Find stay available (#45), and reflow search. WebKit's
+ * activity timer queries the display's keyboard seat when a WebView
+ * exists, and a headless compositor announces no seat, so this path
+ * runs on desktop sessions only (CI's Xvfb job covers the fixed path
+ * above; WebKit crashes inside the Actions container). */
+static void
+test_window_reflow_seams (void)
+{
+  if (!have_display) {
+    g_test_skip ("GTK display unavailable");
+    return;
+  }
+  gboolean has_seat =
+    gdk_display_get_default_seat (gdk_display_get_default ()) != NULL;
+  if (!has_seat) {
+    g_test_skip ("no keyboard seat on this display");
+    return;
+  }
+
+  FwWindow *win = FW_WINDOW (g_object_ref_sink (fw_window_new (NULL)));
+  gtk_window_present (GTK_WINDOW (win));
+  pump_main (200);
+
+  g_autofree char *dir = g_dir_make_tmp ("fw-regress-winseam-rf-XXXXXX", NULL);
+  g_autofree char *txt = g_build_filename (dir, "doc.txt", NULL);
+  g_assert_true (g_file_set_contents (txt,
+    "# Seam fixture\n\nPlain reflow body.\n", -1, NULL));
+
+  fw_window_open_file (win, txt);
+  pump_main (300);
+  g_assert_false (window_action_enabled (win, "print"));
+  g_assert_true (window_action_enabled (win, "reload"));
+  g_assert_true (window_action_enabled (win, "find"));
+  g_assert_false (window_action_enabled (win, "save-attachments"));
+  test_document_search (win, TRUE);
+
+  gtk_window_destroy (GTK_WINDOW (win));
+  g_object_unref (win);
   (void) g_remove (txt);
   g_rmdir (dir);
 }
@@ -269,8 +298,8 @@ main (int argc, char **argv)
   g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
 
   have_display = gtk_init_check ();
-  g_test_add_func ("/window/print-reload-seams",
-                   test_window_print_reload_seams);
+  g_test_add_func ("/window/fixed-seams", test_window_fixed_seams);
+  g_test_add_func ("/window/reflow-seams", test_window_reflow_seams);
   int status = g_test_run ();
 
   /* Remove the isolated state tree (framework/state.json under it):

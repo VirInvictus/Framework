@@ -4,10 +4,11 @@
  */
 
 #include "fw-reflow-sidebar.h"
+#include "fw-toc-filter.h"
 
 struct _FwReflowSidebar {
   GtkWidget          parent_instance;
-  GtkWidget         *content;     /* vertical box: filter bar + scroll */
+  GtkWidget         *placeholder; /* "No table of contents" label */
   GtkSearchBar      *filter_bar;
   GtkSearchEntry    *filter_entry;
   GListStore        *source_store;  /* pristine copy of the doc's TOC */
@@ -21,6 +22,7 @@ struct _FwReflowSidebar {
 
 enum {
   SIG_ANCHOR_REQUESTED,
+  SIG_DISMISS_REQUESTED,
   N_SIGNALS,
 };
 static guint signals[N_SIGNALS];
@@ -65,12 +67,8 @@ reflow_item_matches (FwReflowTocItem *tocit, const char *text)
 {
   if (!text || !*text)
     return TRUE;
-  const char *title = fw_reflow_toc_item_get_title (tocit);
-  if (!title)
-    return FALSE;
-  g_autofree char *low_t = g_utf8_casefold (title, -1);
-  g_autofree char *low_q = g_utf8_casefold (text, -1);
-  return strstr (low_t, low_q) != NULL;
+  return fw_toc_filter_title_matches (fw_reflow_toc_item_get_title (tocit),
+                                      text);
 }
 
 /* Filtering rebuilds the visible store from the pristine source copy —
@@ -124,17 +122,26 @@ on_filter_entry_activate (GtkSearchEntry *entry G_GNUC_UNUSED,
   }
 }
 
-/* Escape clears the filter (the event keeps propagating so a second
- * Escape reaches the window's own keymap, which closes the sidebar). */
+/* Escape clears the filter when there is one to clear; on an
+ * already-empty filter it asks the window to dismiss the sidebar
+ * (the window connects "dismiss-requested") instead of relying on a
+ * second Escape reaching the window keymap. */
 static gboolean
 on_filter_entry_stop (GtkSearchEntry *entry G_GNUC_UNUSED,
                       gpointer        user_data)
 {
   FwReflowSidebar *self = FW_REFLOW_SIDEBAR (user_data);
-  gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
-  /* GtkSearchBar's own stop-search handler closed the bar; Escape here
-     means "clear the filter". Reopen it to keep the F9 contract. */
-  gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
+  const char *text =
+    gtk_editable_get_text (GTK_EDITABLE (self->filter_entry));
+  if (text && *text) {
+    gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
+    /* GtkSearchBar's own stop-search handler closed the bar; Escape
+       here means "clear the filter". Reopen it to keep the F9
+       contract. */
+    gtk_search_bar_set_search_mode (self->filter_bar, TRUE);
+  } else {
+    g_signal_emit (self, signals[SIG_DISMISS_REQUESTED], 0);
+  }
   return FALSE;
 }
 
@@ -180,10 +187,14 @@ fw_reflow_sidebar_set_toc (FwReflowSidebar *self, GListModel *toc_model)
 
   /* Hide the filter entry for TOC-less documents (TXT has none).  The
      bar must match: an entry inside a closed GtkSearchBar stays
-     unmapped however visible it is (#42). */
+     unmapped however visible it is (#42). The list swaps to the
+     "No table of contents" placeholder, matching FwSidebar and spec
+     §3.2 (#77). */
   guint n = g_list_model_get_n_items (G_LIST_MODEL (self->source_store));
   gtk_search_bar_set_search_mode (self->filter_bar, n > 0);
   gtk_widget_set_visible (GTK_WIDGET (self->filter_entry), n > 0);
+  gtk_widget_set_visible (GTK_WIDGET (self->scroll), n > 0);
+  gtk_widget_set_visible (GTK_WIDGET (self->placeholder), n == 0);
 
   /* A new TOC invalidates the old filter text and selection. */
   gtk_editable_set_text (GTK_EDITABLE (self->filter_entry), "");
@@ -208,7 +219,6 @@ fw_reflow_sidebar_dispose (GObject *object)
   /* The child walk finalized the content box, the list view, and with
      it the selection — which owned the visible store (constructor
      transfer). Only the struct-owned references remain. */
-  self->content = NULL;
   self->filter_bar = NULL;
   self->list = NULL;
   self->selection = NULL;
@@ -234,6 +244,14 @@ fw_reflow_sidebar_class_init (FwReflowSidebarClass *klass)
                   G_SIGNAL_RUN_LAST,
                   0, NULL, NULL, NULL,
                   G_TYPE_NONE, 1, G_TYPE_STRING);
+  /* Escape on an already-empty filter asks the window to close the
+     sidebar (same contract the fixed sidebar carries). */
+  signals[SIG_DISMISS_REQUESTED] =
+    g_signal_new ("dismiss-requested",
+                  G_TYPE_FROM_CLASS (klass),
+                  G_SIGNAL_RUN_LAST,
+                  0, NULL, NULL, NULL,
+                  G_TYPE_NONE, 0);
 }
 
 static void
@@ -289,11 +307,20 @@ fw_reflow_sidebar_init (FwReflowSidebar *self)
   g_signal_connect (self->filter_entry, "stop-search",
                     G_CALLBACK (on_filter_entry_stop), self);
 
-  /* Filter bar + scroll live in a vertical box; the box is the one
-     child of this widget (its layout manager is a bin layout). */
+  /* Filter bar + scroll + TOC-less placeholder live in a vertical
+     box; the box is the one child of this widget (its layout manager
+     is a bin layout). */
+  self->placeholder = gtk_label_new ("No table of contents");
+  gtk_widget_add_css_class (self->placeholder, "dim-label");
+  gtk_widget_set_halign (self->placeholder, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (self->placeholder, GTK_ALIGN_CENTER);
+  gtk_widget_set_vexpand (self->placeholder, TRUE);
+  gtk_widget_set_visible (self->placeholder, FALSE);
+
   GtkWidget *content = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
   gtk_box_append (GTK_BOX (content), GTK_WIDGET (self->filter_bar));
   gtk_box_append (GTK_BOX (content), GTK_WIDGET (self->scroll));
+  gtk_box_append (GTK_BOX (content), self->placeholder);
   gtk_widget_set_vexpand (content, TRUE);
   gtk_widget_set_parent (content, GTK_WIDGET (self));
 }

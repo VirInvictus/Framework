@@ -1241,8 +1241,19 @@ on_drag_begin (GtkGestureDrag *gesture, double start_x, double start_y,
   int page;
   double doc_x, doc_y;
 
-  if (!fw_view_widget_to_doc (self, start_x, start_y, &page, &doc_x, &doc_y))
+  if (!fw_view_widget_to_doc (self, start_x, start_y, &page, &doc_x, &doc_y)) {
+    /* A click on the page-gap background clears a stale selection
+       instead of leaving it highlighted until the next in-page click
+       (#77). */
+    self->sel_page = -1;
+    g_clear_pointer (&self->selected_text, g_free);
+    if (self->sel_quads) {
+      g_array_unref (self->sel_quads);
+      self->sel_quads = NULL;
+    }
+    gtk_widget_queue_draw (GTK_WIDGET (self));
     return;
+  }
 
   self->sel_page = page;
   self->sel_x0 = doc_x;

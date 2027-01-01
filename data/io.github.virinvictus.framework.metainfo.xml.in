@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.1.0" date="2027-01-01">
+      <description>
+        <p>Unifies the format table, reflow HTML shell, and ComicInfo readers behind one implementation each; opens content-sniffed extensionless files; improves EPUB/FB2 compatibility (SVG covers, namespaced OPFs, coverpages); adds word-level DjVu search hits and a zero-copy comic render path; and polishes the empty window, Reading Settings, Open dialog, and TOC sidebars.</p>
+      </description>
+    </release>
     <release version="1.0.17" date="2026-12-31">
       <description>
         <p>Fixes rotated-view selection, search highlights, links, and crop margins; DjVu multi-word search and link hitboxes; scrubbing-killed thumbnails and comic page-size probes; WebView lifecycle crashes; and several small window and state leaks.</p>

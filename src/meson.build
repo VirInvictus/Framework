@@ -54,6 +54,7 @@ framework_lib_sources = files(
   'fw-reflow-sidebar.c',
   'fw-sidebar.c',
   'fw-search.c',
+  'fw-toc-filter.c',
   'fw-state.c',
   'fw-debug.c',
   'fw-sandbox.c',

@@ -88,11 +88,6 @@ GListModel  *fw_reflow_document_get_toc             (FwReflowDocument *self);
 
 GHashTable  *fw_reflow_document_get_metadata        (FwReflowDocument *self);
 
-/* Optional: returns TRUE iff the backend implements `produce_html`.  The
- * window dispatch uses this to decide whether to route the document to
- * the WebView render path. */
-gboolean     fw_reflow_document_supports_html       (FwReflowDocument *self);
-
 /* Returns TRUE on success; out-params set per the vtable contract.  When
  * the backend has no produce_html implementation, returns FALSE with
  * G_IO_ERROR_NOT_SUPPORTED. */

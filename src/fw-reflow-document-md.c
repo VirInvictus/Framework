@@ -24,7 +24,6 @@ struct _FwReflowDocumentMd {
   gsize         md_len;
   GHashTable   *metadata;    /* gchar* → gchar* */
   GListStore   *toc;         /* empty */
-  char         *path;
 };
 
 static void fw_reflow_document_md_iface_init (FwReflowDocumentInterface *iface);
@@ -59,8 +58,6 @@ md_open (FwReflowDocument *doc, const char *path, GError **error)
   g_autofree char *basename = g_path_get_basename (path);
   g_hash_table_insert (self->metadata, g_strdup ("title"), g_strdup (basename));
   g_hash_table_insert (self->metadata, g_strdup ("format"), g_strdup ("Markdown"));
-
-  self->path = g_strdup (path);
   return TRUE;
 }
 
@@ -103,17 +100,12 @@ md_produce_html (FwReflowDocument *doc, const char *doc_id,
   const char *title = self->metadata
                         ? g_hash_table_lookup (self->metadata, "title") : NULL;
 
-  /* First pass shell: the same structure the scrub pass re-emits below. */
-  GString *out = g_string_new ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">");
-  if (title && *title) {
-    g_autofree char *e = g_markup_escape_text (title, -1);
-    g_string_append_printf (out, "<title>%s</title>", e);
-  }
-  g_string_append (out, "<style>");
-  g_string_append (out, fw_reflow_reading_css ());
-  g_string_append (out, "</style></head><body><section data-spine=\"0\">");
+  /* Scrub pass: a minimal parse wrapper is enough here (md4c output
+   * only needs to be parseable for the scrub walk); the real shell is
+   * assembled once, below, through the shared helper. */
+  GString *out = g_string_new ("<!DOCTYPE html>\n<html><body>");
   g_string_append_len (out, body->str, (gssize) body->len);
-  g_string_append (out, "</section></body></html>");
+  g_string_append (out, "</body></html>");
 
   /* Second pass: md4c's MD_FLAG_NOHTML escapes raw HTML, but Markdown
    * *link syntax* is not raw HTML — `[x](javascript:…)` comes out as a
@@ -140,24 +132,14 @@ md_produce_html (FwReflowDocument *doc, const char *doc_id,
   }
   fw_reflow_html_process (scrub_body, doc_id, NULL, NULL);
 
-  /* Re-emit: same head, scrubbed body children (htmlNodeDump of each
-   * child, matching the EPUB/MOBI assemblers). */
-  GString *final = g_string_new ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">");
-  if (title && *title) {
-    g_autofree char *e = g_markup_escape_text (title, -1);
-    g_string_append_printf (final, "<title>%s</title>", e);
-  }
-  g_string_append (final, "<style>");
-  g_string_append (final, fw_reflow_reading_css ());
-  g_string_append (final, "</style></head><body><section data-spine=\"0\">");
-  xmlBufferPtr buf = xmlBufferCreate ();
-  for (xmlNodePtr c = scrub_body->children; c; c = c->next) {
-    xmlBufferEmpty (buf);
-    htmlNodeDump (buf, d, c);
-    g_string_append (final, (const char *) xmlBufferContent (buf));
-  }
-  xmlBufferFree (buf);
-  g_string_append (final, "</section></body></html>");
+  /* Re-emit: the canonical shell around the scrubbed body children
+   * (the shared dump loop, matching the EPUB/MOBI assemblers). */
+  GString *final = g_string_new (NULL);
+  fw_reflow_html_open_shell (final, NULL, title, NULL);
+  g_string_append (final, "<section data-spine=\"0\">");
+  fw_reflow_html_dump_children (d, scrub_body, final);
+  g_string_append (final, "</section>");
+  fw_reflow_html_close_shell (final);
   xmlFreeDoc (d);
   g_string_free (out, TRUE);
 
@@ -184,7 +166,6 @@ fw_reflow_document_md_finalize (GObject *object)
   g_clear_pointer (&self->md, g_free);
   g_clear_pointer (&self->metadata, g_hash_table_unref);
   g_clear_object (&self->toc);
-  g_clear_pointer (&self->path, g_free);
   G_OBJECT_CLASS (fw_reflow_document_md_parent_class)->finalize (object);
 }
 

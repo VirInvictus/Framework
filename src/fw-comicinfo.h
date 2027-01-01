@@ -17,6 +17,7 @@
 #pragma once
 
 #include <glib.h>
+#include <archive.h>
 
 G_BEGIN_DECLS
 
@@ -24,6 +25,18 @@ G_BEGIN_DECLS
  * case-insensitive). Shared with the CBR backend so its open-time
  * enumeration walk can spot the entry without a second pass. */
 gboolean fw_comicinfo_name_matches (const char *name);
+
+/* Stream the archive entry the reader is parked on (it must already
+ * match fw_comicinfo_name_matches) and parse it. The read is chunked
+ * with a 1 MB cap applied to the bytes actually delivered: the
+ * header's declared size is untrusted (streaming-written archives
+ * store 0 there and carry the size in a data descriptor), so such
+ * entries parse fine and a header claiming huge sizes cannot force an
+ * up-front allocation. Consumes the entry's data; returns NULL on an
+ * empty or oversized entry or a parse failure (the caller should
+ * archive_read_data_skip() afterwards to be safe). */
+GHashTable *fw_comicinfo_parse_current_entry (struct archive *a,
+                                              struct archive_entry *entry);
 
 /* Walk the archive at `path` looking for a `ComicInfo.xml` entry (any
  * directory, case-insensitive), parse it, and return the metadata

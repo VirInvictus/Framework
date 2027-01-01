@@ -157,10 +157,30 @@ main (int argc, char **argv)
     return 1;
   }
 
+  /* Byte-ledger postcondition: after the settle pass the cache's own
+   * accounting is back under the configured cap (the RSS figure above
+   * is the process-wide proxy; this reads the ledger directly). */
+  gsize cached = fw_cache_get_cached_bytes (cache);
+  gsize cap_bytes = 512 * 1024 * 1024;   /* the cache default byte cap */
+  if (g_getenv ("FW_CACHE_BYTES_CAP_MB")) {
+    int mb = atoi (g_getenv ("FW_CACHE_BYTES_CAP_MB"));
+    if (mb > 0)
+      cap_bytes = (gsize) mb * 1024 * 1024;
+  }
+  printf ("cached bytes: %zu (cap %zu)\n", cached, cap_bytes);
+  int byte_ok = cached <= cap_bytes;
+
   fw_cache_stop (cache);
   spin_main_loop (200);
   g_object_unref (cache);
   g_object_unref (doc);
+
+  if (!byte_ok) {
+    fprintf (stderr,
+             "FAIL: cache holds %zu bytes after settle, over the %zu byte cap.\n",
+             cached, cap_bytes);
+    return 1;
+  }
 
   if (rss_settled > settled_cap_mb) {
     fprintf (stderr,

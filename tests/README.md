@@ -129,8 +129,12 @@ Display requirements, next to each name:
 - `stress-multidoc` / `stress-corpus-soak`: corpus walking (multi-doc
   open churn; memory-pressure soak under the RSS cap).
 - `stress-reflow`: the reflow pipeline (EPUB/MOBI/AZW3/FB2/TXT/MD
-  backends, percent-URL handling, format routing, extraction caps,
-  URI/CSS policy, scrubbing) at the document layer. Presentation
+  backends, a synthetic valid KF7 MOBI, percent-URL handling, format
+  routing incl. content-sniffed extensionless opens, extraction caps,
+  URI/CSS policy, scrubbing, reading-css ids in every backend,
+  bytes-to-UTF-8 NUL handling, SVG `<image>` rewrites, query-string
+  publisher links, a namespaced `<opf:package>`, FB2 `<coverpage>`)
+  at the document layer. Presentation
   (pagination, highlight rendering, themes, typography) happens inside
   the `WebKitWebView` (`fw-webview.c`) and is verified by running the
   app rather than here.
@@ -141,12 +145,13 @@ Display requirements, next to each name:
   filter reveal, and the search-label format. The state checks isolate
   `XDG_DATA_HOME`; the redraw/sidebar checks need a display and skip
   without one.
-- `regress-window-seams`: print/reload enabled state across the open
-  transitions and the auto-reload watch recovery, through real
-  `FwWindow` instances (fixed-layout half runs under any GTK display;
-  the reflow half needs a WebKit-capable display with a keyboard seat
-  and skips on seatless ones). Not in CI's Xvfb job: WebKit crashes
-  inside the Actions docker container; run it on a desktop session.
+- `regress-window-seams`: two paths. `/window/fixed-seams` is
+  WebKit-free (empty-window action gates, fixed open/close, the #47
+  auto-reload recovery net) and runs under any GTK display, including
+  CI's Xvfb job (which selects it with `-p`). `/window/reflow-seams`
+  needs a WebKit-capable display with a keyboard seat and skips on
+  seatless ones; it is not in CI's Xvfb job (WebKit crashes inside
+  the Actions docker container): run it on a desktop session.
 - `regress-final-audit`: the 2026-09-13 final-audit fixes and their
   tracker follow-up (PDF metadata clamp, DjVu lock discipline, MOBI
   INDX zero-length and fixed-count guards).

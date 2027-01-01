@@ -124,6 +124,27 @@ sniff_mime (GBytes *bytes)
   else if (n >= 6 && memcmp (p, "GIF89a", 6) == 0)            return g_strdup ("image/gif");
   else if (n >= 4 && memcmp (p, "RIFF", 4) == 0)              return g_strdup ("image/webp");
   else if (n >= 4 && memcmp (p, "<svg", 4) == 0)              return g_strdup ("image/svg+xml");
+  else {
+    /* SVG behind an XML declaration, a UTF-8 BOM, or leading
+       whitespace (#75): the byte-0 check missed every valid SVG that
+       does not start with a bare "<svg". Skip the BOM and leading
+       ASCII whitespace, then accept "<svg" at the first markup, or
+       an "<?xml" prolog with "<svg" within the leading window. */
+    gsize off = 0;
+    if (n >= 3 && memcmp (p, "\xEF\xBB\xBF", 3) == 0)
+      off = 3;
+    while (off < n && (guchar) p[off] <= 0x20)
+      off++;
+    gsize window = n - off < 512 ? n - off : 512;
+    if (window >= 4 && memcmp (p + off, "<svg", 4) == 0)
+      return g_strdup ("image/svg+xml");
+    if (window >= 5 && memcmp (p + off, "<?xml", 5) == 0) {
+      gsize scan = window;
+      for (gsize i = off + 5; i + 4 <= off + scan; i++)
+        if (memcmp (p + i, "<svg", 4) == 0)
+          return g_strdup ("image/svg+xml");
+    }
+  }
   return g_strdup ("application/octet-stream");
 }
 
@@ -180,9 +201,25 @@ static GBytes *
 registry_lookup_resource (const char *doc_id, const char *escaped_path,
                           char **out_mime)
 {
+  /* Publisher CSS URLs carry cache-buster suffixes
+     (`font.woff2?v=4.7.0`, `#iefix`): strip the query and fragment
+     from the ESCAPED path first (a literal '?' or '#' in a zip path
+     arrives percent-encoded, so splitting pre-decode never truncates
+     a legitimate name), then unescape for the table lookup (#78). */
+  char *q = strchr (escaped_path, '?');
+  char *frag = strchr (escaped_path, '#');
+  g_autofree char *stripped = NULL;
+  if (q || frag) {
+    gsize n = (q && (!frag || q < frag)) ? (gsize) (q - escaped_path)
+                                         : (gsize) (frag - escaped_path);
+    stripped = g_strndup (escaped_path, n);
+    escaped_path = stripped;
+  }
   g_autofree char *path = g_uri_unescape_string (escaped_path, NULL);
   if (!path || !*path)
     return NULL;
+  /* The .js/.mjs refusal runs after the strip, so a script path
+     hiding behind a query string (evil.js?x=1) is still refused. */
   const char *dot = strrchr (path, '.');
   if (dot && (g_ascii_strcasecmp (dot, ".js") == 0 ||
               g_ascii_strcasecmp (dot, ".mjs") == 0))

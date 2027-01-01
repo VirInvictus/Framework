@@ -45,7 +45,6 @@
 
 typedef struct {
   char    *name;       /* entry pathname inside the archive (owned) */
-  gint64   size;       /* raw entry size in bytes */
 } CbrEntry;
 
 struct _FwDocumentCbr {
@@ -350,7 +349,12 @@ cbr_render (FwDocumentCbr *self, int page, double zoom, int rotation)
   const guint8 *bytes = g_bytes_get_data (gbytes, &sz);
 
   fz_try (self->ctx) {
-    buf = fz_new_buffer_from_copied_data (self->ctx, bytes, sz);
+    /* Shared-data buffer: fz_new_buffer_from_copied_data duplicated
+       every multi-MB page image on every render; the borrowed variant
+       reads straight out of the GBytes (which is unreffed only after
+       fz_always drops the buffer below, so the borrowed pointer's
+       lifetime holds) (#78). */
+    buf = fz_new_buffer_from_shared_data (self->ctx, bytes, sz);
     img = fz_new_image_from_buffer (self->ctx, buf);
 
     int orig_w = img->w;
@@ -645,27 +649,13 @@ cbr_open (FwDocument *doc, const char *path, GError **error)
   while (archive_read_next_header (a, &entry) == ARCHIVE_OK) {
     const char *name = archive_entry_pathname (entry);
     if (fw_comicinfo_name_matches (name)) {
-      /* The one non-page entry we care about: pull it now, during the
-       * walk we are already paying for. Its data read is a few KB.
-       * First entry wins (matching fw-comicinfo.c) — a second
+      /* The one non-page entry we care about: parse it now, during the
+       * walk we are already paying for, through the shared streaming
+       * reader (1 MB cap on delivered bytes; streaming-written headers
+       * with size 0 parse fine). First entry wins — a second
        * ComicInfo.xml used to overwrite and leak the first table. */
-      if (!self->comic_info) {
-        gint64 ci_sz = archive_entry_size (entry);
-        if (ci_sz <= 1024 * 1024) {
-          GByteArray *ci = g_byte_array_new ();
-          gchar chunk[65536];
-          la_ssize_t got;
-          while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
-            if ((gint64) ci->len + got > 1024 * 1024)
-              break;
-            g_byte_array_append (ci, (const guint8 *) chunk, (guint) got);
-          }
-          if (ci->len > 0)
-            self->comic_info = fw_comicinfo_parse ((const char *) ci->data,
-                                                   ci->len);
-          g_byte_array_unref (ci);
-        }
-      }
+      if (!self->comic_info)
+        self->comic_info = fw_comicinfo_parse_current_entry (a, entry);
       archive_read_data_skip (a);
       continue;
     }
@@ -675,7 +665,6 @@ cbr_open (FwDocument *doc, const char *path, GError **error)
     }
     CbrEntry e = {
       .name = g_strdup (name),
-      .size = archive_entry_size (entry),
     };
     g_array_append_val (entries, e);
     archive_read_data_skip (a);
@@ -1050,32 +1039,6 @@ cbr_get_links (FwDocument *doc, int page)
  * lookups (no re-extract). Future optimization: cache extracted bytes
  * inside the parsed-window so render_page_from_handle can decode without
  * re-walking the archive. */
-static gpointer
-cbr_open_page (FwDocument *doc, int page)
-{
-  FwDocumentCbr *self = FW_DOCUMENT_CBR (doc);
-  if (page < 0 || page >= self->page_count)
-    return NULL;
-  /* Non-NULL sentinel — the cache only checks for NULL to mean "open
-   * failed". Storing page+1 lets us recover the index in
-   * render_page_from_handle. */
-  return GINT_TO_POINTER (page + 1);
-}
-
-static void
-cbr_close_page (FwDocument *doc, gpointer handle)
-{
-  (void) doc; (void) handle;
-}
-
-static cairo_surface_t *
-cbr_render_page_from_handle (FwDocument *doc, gpointer handle,
-                             double zoom, int rotation)
-{
-  int page = GPOINTER_TO_INT (handle) - 1;
-  return cbr_render_page (doc, page, zoom, rotation);
-}
-
 static void
 cbr_cancel_render (FwDocument *doc)
 {
@@ -1098,9 +1061,10 @@ fw_document_cbr_iface_init (FwDocumentInterface *iface)
   iface->get_text                = cbr_get_text;
   iface->get_links               = cbr_get_links;
   iface->get_metadata            = cbr_get_metadata;
-  iface->open_page               = cbr_open_page;
-  iface->close_page              = cbr_close_page;
-  iface->render_page_from_handle = cbr_render_page_from_handle;
+  /* open_page / close_page / render_page_from_handle stay NULL (the
+     parsed-handle path is unused here — the PDF backend does the same
+     when its slots go unused): wiring the no-op stubs used to make
+     FwCache allocate and evict ParsedEntry records for nothing. */
   iface->cancel_render           = cbr_cancel_render;
   iface->is_spread_filename      = cbr_is_spread_filename;
 }
