@@ -33,14 +33,16 @@ FW_BIN="${FW_BIN:-$REPO_ROOT/builddir/src/framework}"
 OUT_ROOT="${HOME}/.local/share/framework/triage"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="$OUT_ROOT/$STAMP"
-mkdir -p "$OUT_DIR"
 
 GDB_CMDS=(
   -ex 'set pagination off'
   -ex 'set print thread-events off'
   -ex 'set print pretty on'
+  -ex 'printf "\n=== FW_SECTION: backtrace ===\n"'
   -ex 'thread apply all bt full'
+  -ex 'printf "\n=== FW_SECTION: registers ===\n"'
   -ex 'info registers'
+  -ex 'printf "\n=== FW_SECTION: maps ===\n"'
   -ex 'info proc mappings'
   -ex 'quit'
 )
@@ -54,11 +56,18 @@ if [[ "${1:-}" == "--core" ]]; then
     echo "coredump-triage: --core needs a readable file path" >&2
     exit 2
   fi
+fi
+
+# Create the triage directory only after argument validation, so a
+# usage error doesn't litter an empty timestamped directory.
+mkdir -p "$OUT_DIR"
+
+if [[ "${1:-}" == "--core" ]]; then
   echo "triage: local core file=$CORE_PATH" >&2
   echo "(local core file — no coredumpctl info available)" > "$OUT_DIR/coredumpctl-info.txt"
   echo "$CORE_PATH" > "$OUT_DIR/commandline.txt"
   gdb -q -batch "${GDB_CMDS[@]}" "$FW_BIN" "$CORE_PATH" \
-    > "$OUT_DIR/full-gdb.txt" 2>&1
+    > "$OUT_DIR/full-gdb.txt" 2>&1 || true
 else
   SELECTOR=("$@")
   if [[ "${#SELECTOR[@]}" -eq 0 ]]; then
@@ -92,27 +101,35 @@ else
   rm -f "$CORE_TMP"
 fi
 
-# Slice the gdb output into per-section files for easier reading.
+# Slice the gdb output into per-section files for easier reading. The
+# gdb run emits explicit === FW_SECTION: markers (see GDB_CMDS), so the
+# split is deterministic and never writes back into full-gdb.txt — an
+# awk redirect to the file it is currently reading truncates it
+# mid-read. Pre-section banner lines stay only in full-gdb.txt.
 awk '
-  /^Thread [0-9]+/        { sect="bt";   }
-  /^=> /                  { }
-  /Register Group/        { sect="reg";  }
-  /^process [0-9]/        { sect="maps"; }
+  BEGIN { sect = "" }
+  /^=== FW_SECTION: backtrace ===/ { sect="bt";   next }
+  /^=== FW_SECTION: registers ===/ { sect="reg";  next }
+  /^=== FW_SECTION: maps ===/      { sect="maps"; next }
+  /^=== FW_SECTION:/               { sect="misc"; next }
+  sect == "" { next }
   { print > sect_path() }
   function sect_path() {
     if (sect == "bt")   return "'"$OUT_DIR"'/threads-bt.txt"
     if (sect == "reg")  return "'"$OUT_DIR"'/registers.txt"
     if (sect == "maps") return "'"$OUT_DIR"'/maps.txt"
-    return "'"$OUT_DIR"'/full-gdb.txt"
+    return "'"$OUT_DIR"'/other.txt"
   }
 ' "$OUT_DIR/full-gdb.txt" 2>/dev/null || true
 
 # Touch the empty files so the layout is consistent across runs.
 : > "$OUT_DIR/cache-state.txt"
-echo "(cache-state.txt is intentionally a placeholder — the gdb -ex"      >> "$OUT_DIR/cache-state.txt"
-echo "pretty-printer for FwCache is roadmap Phase 21 rank-20 work."      >> "$OUT_DIR/cache-state.txt"
-echo "For now, attach manually with 'coredumpctl debug' and inspect a"     >> "$OUT_DIR/cache-state.txt"
-echo "specific FwCache pointer from the bt with 'p *(FwCache*)<addr>'.)"   >> "$OUT_DIR/cache-state.txt"
+{
+  echo "(cache-state.txt is intentionally a placeholder — the gdb -ex"
+  echo "pretty-printer for FwCache is roadmap Phase 21 rank-20 work."
+  echo "For now, attach manually with 'coredumpctl debug' and inspect a"
+  echo "specific FwCache pointer from the bt with 'p *(FwCache*)<addr>'.)"
+} >> "$OUT_DIR/cache-state.txt"
 
 echo "triage: wrote $OUT_DIR" >&2
 echo "$OUT_DIR"

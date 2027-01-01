@@ -45,7 +45,7 @@ static void
 open_file_cb (GObject *source, GAsyncResult *result, gpointer user_data)
 {
   GtkFileDialog *dialog = GTK_FILE_DIALOG (source);
-  FwApplication *self = FW_APPLICATION (user_data);
+  g_autoptr (FwWindow) origin = FW_WINDOW (user_data);
 
   g_autoptr (GFile) file = gtk_file_dialog_open_finish (dialog, result, NULL);
   if (!file)
@@ -55,7 +55,15 @@ open_file_cb (GObject *source, GAsyncResult *result, gpointer user_data)
   if (!path)
     return;
 
-  GtkWindow *win = gtk_application_get_active_window (GTK_APPLICATION (self));
+  /* The chooser can outlive the window that raised it (the user opened
+   * another Framework window or closed this one mid-pick). Honor the
+   * initiating window while it is still attached to the application;
+   * only once it has been destroyed fall back to the active window. */
+  GtkWindow *win = GTK_WINDOW (origin);
+  if (!gtk_window_get_application (win)) {
+    FwApplication *app = FW_APPLICATION (g_application_get_default ());
+    win = gtk_application_get_active_window (GTK_APPLICATION (app));
+  }
   if (win && FW_IS_WINDOW (win))
     fw_window_open_file (FW_WINDOW (win), path);
 }
@@ -100,7 +108,8 @@ open_action (GSimpleAction *action, GVariant *parameter, gpointer user_data)
   g_object_unref (filters);
 
   gtk_file_dialog_open (dialog, win, NULL,
-                        (GAsyncReadyCallback) open_file_cb, self);
+                        (GAsyncReadyCallback) open_file_cb,
+                        g_object_ref (win));
 }
 
 static void

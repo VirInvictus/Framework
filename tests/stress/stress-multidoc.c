@@ -190,7 +190,8 @@ main (int argc, char **argv)
 {
   (void) argc; (void) argv;
   fw_debug_init ();
-  gtk_init ();
+  if (!gtk_init_check ())
+    g_warning ("no display available; running headless");
   corpus_resolve ();
 
   long rss_cap_mb = DEFAULT_RSS_CAP_MB;

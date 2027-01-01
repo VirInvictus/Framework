@@ -41,18 +41,24 @@ awk '
     plot_w = width - margin_left - margin_right
   }
   /^\[/ {
-    # `[12345.6789] [domain] message`
-    ts = $1
-    sub(/^\[/, "", ts); sub(/\]$/, "", ts)
-    if (start_time == 0) start_time = ts + 0
+    # `[12345.6789] [domain] message` — fw-debug prints [%10.4f], which
+    # left-pads the timestamp with spaces whenever uptime is under
+    # ~27.7h, so $1 is just "[" on almost every real machine. Extract
+    # the timestamp by regex instead of a field split.
+    if (!match($0, /^\[[[:space:]]*([0-9]+\.[0-9]+)\]/, m))
+      next
+    ts = m[1] + 0
+    if (start_time == 0) start_time = ts
     rel = ts - start_time
     if (rel > last_rel) last_rel = rel
 
-    if (match($0, /velocity [^ ]+ . state ([A-Z]+)/, m)) {
+    # The transition arrow is UTF-8; a single-byte "." matcher fails
+    # under LC_ALL=C. Match the two non-space runs around it instead.
+    if (match($0, /velocity [^ ]+ [^ ]+ state ([A-Z]+)/, m)) {
       n_state++
       state_t[n_state] = rel
       state_v[n_state] = m[1]
-    } else if (match($0, /^\[[0-9.]+\] \[cache \] start: zoom=([0-9.]+)/, m)) {
+    } else if (match($0, /^\[[[:space:]]*[0-9.]+\] \[cache \] start: zoom=([0-9.]+)/, m)) {
       n_zoom++
       zoom_t[n_zoom] = rel
       zoom_v[n_zoom] = m[1] + 0

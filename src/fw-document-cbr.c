@@ -110,6 +110,11 @@ struct _FwDocumentCbr {
    * typical body page instead of an oversized cover or spread. Guarded
    * so it runs at most once per document. */
   gboolean      dims_probed;
+  /* Set by cbr_close only. The background dimension probe watches this
+   * instead of cancel_gen: a scrub bumps cancel_gen to abort in-flight
+   * page renders and must not also kill the one-shot probe (whose
+   * dims_probed latch made that kill permanent). */
+  gint          probe_cancelled;
 };
 
 static void fw_document_cbr_iface_init (FwDocumentInterface *iface);
@@ -270,12 +275,18 @@ cbr_extract_entry (FwDocumentCbr *self, int page)
     GByteArray *buf = g_byte_array_new ();
     gchar chunk[65536];
     la_ssize_t got;
+    gboolean oversize = FALSE;
     while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
-      if ((gint64) buf->len + got > 256 * 1024 * 1024)
+      if ((gint64) buf->len + got > 256 * 1024 * 1024) {
+        oversize = TRUE;
         break;
+      }
       g_byte_array_append (buf, (const guint8 *) chunk, (guint) got);
     }
-    if (got < 0 || buf->len == 0) {
+    /* An entry that trips the cap while streaming is rejected whole:
+     * adopting the truncated 256 MB prefix would hand MuPDF corrupt
+     * image bytes. */
+    if (got < 0 || oversize || buf->len == 0) {
       g_byte_array_unref (buf);
       break;
     }
@@ -434,7 +445,6 @@ typedef struct {
   int     n;
   double *widths;
   double *heights;
-  gint    start_gen;   /* cancel_gen captured when the probe started */
 } CbrDims;
 
 static void
@@ -452,19 +462,21 @@ cbr_dims_free (CbrDims *d)
  * independent (the file is read-only), so this runs alongside render
  * workers; ctx access is serialized on ctx_lock. Archive order need not
  * match page (filename-sorted) order, so dims are placed by name lookup.
- * Bails out when cancel_gen moves. */
+ * Bails out when probe_cancelled is set — that happens on document
+ * close only, never on a render-scrub cancel_gen bump, so fast
+ * scrolling cannot permanently kill the one-shot probe. */
 static void
 cbr_probe_dims_thread (GTask        *task,
                        gpointer      source,
                        gpointer      task_data,
                        GCancellable *cancellable)
 {
+  (void) task_data;
   (void) cancellable;
   FwDocumentCbr *self = source;
 
   CbrDims *d = g_new0 (CbrDims, 1);
   d->n       = self->page_count;
-  d->start_gen = GPOINTER_TO_INT (task_data);
   d->widths  = g_new (double, self->page_count);
   d->heights = g_new (double, self->page_count);
   /* Seed with the open-time defaults so any entry we can't read keeps a
@@ -487,7 +499,7 @@ cbr_probe_dims_thread (GTask        *task,
   if (a) {
     struct archive_entry *entry;
     while (archive_read_next_header (a, &entry) == ARCHIVE_OK) {
-      if (g_atomic_int_get (&self->cancel_gen) != d->start_gen)
+      if (g_atomic_int_get (&self->probe_cancelled))
         break;
       const char *name = archive_entry_pathname (entry);
       gpointer slot = name ? g_hash_table_lookup (name_to_page, name) : NULL;
@@ -556,7 +568,7 @@ cbr_probe_dims_done (GObject *source, GAsyncResult *res, gpointer user_data)
   if (!d)
     return;
 
-  gboolean cancelled = g_atomic_int_get (&self->cancel_gen) != d->start_gen;
+  gboolean cancelled = g_atomic_int_get (&self->probe_cancelled);
   if (!cancelled && d->n == self->page_count) {
     g_mutex_lock (&self->ctx_lock);
     for (int i = 0; i < self->page_count; i++) {
@@ -589,7 +601,6 @@ cbr_start_dims_probe (FwDocumentCbr *self)
    * cbr_close that frees entries / path) can't run until the probe
    * completes — the worker's reads of those fields stay valid. */
   GTask *task = g_task_new (self, NULL, cbr_probe_dims_done, NULL);
-  g_task_set_task_data (task, GINT_TO_POINTER (g_atomic_int_get (&self->cancel_gen)), NULL);
   g_task_run_in_thread (task, cbr_probe_dims_thread);
   g_object_unref (task);
 }
@@ -761,9 +772,12 @@ cbr_close (FwDocument *doc)
 
   /* Stop any in-flight background dimension probe before tearing down
    * the entries / path it reads. The GTask holds a ref on self, so
-   * dispose (hence this close) can't actually run mid-probe — but on a
-   * scrubbing-triggered close the bump lets the worker bail early
-   * instead of finishing a pointless full decompress. */
+   * dispose (hence this close) can't actually run mid-probe — but
+   * setting probe_cancelled lets the worker bail at the next archive
+   * entry instead of finishing a pointless full decompress. This is
+   * deliberately NOT cancel_gen: a scrub bumps cancel_gen to abort
+   * page renders and must leave the one-shot probe alone. */
+  g_atomic_int_set (&self->probe_cancelled, 1);
   g_atomic_int_inc (&self->cancel_gen);
 
   /* Drop the per-page bytes cache before any of the surrounding state.

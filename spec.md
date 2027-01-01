@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-**Spec revision:** 11 (2026-11-17, tracks 1.0.3)
+**Spec revision:** 12 (2026-12-31, tracks 1.0.17)
 **Target:** Wayland Linux (Hyprland-first, GNOME-compatible), GTK4
 **Language:** C (C17)
 **Build System:** Meson
@@ -86,10 +86,10 @@ The pre-cache engine is the heart of Framework's performance. To balance rapid s
 ~150-px-wide previews rendered on a dedicated low-priority `GThreadPool`, stored for the document's lifetime, **never evicted**. ~120 KB per page → a 1000-page document costs ~120 MB. Used as the placeholder layer when a visible page has no full-resolution surface ready (fast scroll, cold cache, mid-zoom transition). Users see actual content during fast scroll instead of grey rectangles.
 
 #### Tier 1: Parsed Window
-~30-page window (reduced from 50 in v1.3.3 to lower speculative I/O) where the backend's parsed page handle is loaded (MuPDF `fz_page` or DjVu equivalent), but **no pixels are rendered**. Eliminates disk I/O when navigating, at a negligible RAM cost.
+The backend's parsed page handle (MuPDF `fz_page` or DjVu equivalent) for the pages in and around the priority window, populated lazily by render workers, but **no pixels are rendered**. Eliminates disk I/O when navigating, at a negligible RAM cost. Parsed handles live and die with the priority window's movement.
 
 #### Tier 2: Pixel Window (Surface Cache)
-A dynamic, strictly managed hash table of `cairo_surface_t` + cached `GdkTexture` pairs (the texture is reused across snapshot frames per v1.5). Eviction is dictated by the user's kinetic scroll velocity (`dy/dt`), calculated via `gtk_widget_add_tick_callback` on the scrollable view.
+A dynamic, bytes-capped hash table of `cairo_surface_t` + cached `GdkTexture` pairs (the texture is reused across snapshot frames per v1.5). `total_cached_bytes` is tracked live and eviction fires only when the total passes `byte_cap` (default 512 MB, override via `FW_CACHE_BYTES_CAP_MB`): outside-priority pages stay cached for fast scroll-back while there is headroom, and the LRU pass inside the priority window trims previous-generation (`prev_slots`) surfaces when zoom shifts them out. The PDF backend carries a second, independent LRU for its per-page structured-text cache (512-page cap, `FW_STEXT_CACHE_CAP`), used by search and selection.
 
 **Generation counters.** `render_gen` (param-change scope: zoom, rotation, scale) and `cancel_gen` (abort scope: scrubbing, stop) are split so scrubbing can abort in-flight work without invalidating correctly-rendered surfaces (v1.3.3). Both are `guint` counters checked inside worker jobs; no pthread cancellation.
 
@@ -104,22 +104,23 @@ A dynamic, strictly managed hash table of `cairo_surface_t` + cached `GdkTexture
 3.  **Scrubbing (High Velocity):** The user has grabbed the scrollbar or flicked the wheel hard.
     * Action: **ABORT.** Bump `cancel_gen`. In-flight workers see the bumped counter and bail. Paint thumbnails (Tier 0) while scrubbing.
     * DjVu / CBR constraint: strictly enforced for the single-mutex backends so they don't CPU-lock decoding skipped pages.
-4.  **View Changes:** On zoom or rotation, bump `render_gen`. Stale surfaces move to a `prev_surface` slot per cache entry and the view paints them scaled-to-fit until the sharp re-render arrives; no grey flashes during zoom transitions (v1.4).
+4.  **View Changes:** On zoom or rotation, bump `render_gen`. Stale surfaces move to bounded `prev_slots` per cache entry and the view paints them scaled-to-fit until the sharp re-render arrives; no grey flashes during zoom transitions (v1.4).
 
 ```text
-┌──────────────────────────────────────┐
-│           FrameworkCache             │
-├──────────────────────────────────────┤
-│  surfaces: GHashTable<int, Surface>  │
-│  parsed: GHashTable<int, BackendObj> │
-│  thread_pool: GThreadPool            │
-│  velocity: double (dy/dt)            │
-├──────────────────────────────────────┤
-│  update_velocity(dy_dt)              │
-│  evaluate_queue_strategy()           │
-│  render_next_job_and_yield()         │
-│  abort_queue()                       │
-└──────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│               FwCache                    │
+├──────────────────────────────────────────┤
+│  pages: GHashTable<int, CacheEntry>      │
+│  parsed: GHashTable<int, ParsedEntry>    │
+│  thumbs: GHashTable<int, ThumbEntry>     │
+│  total_cached_bytes / byte_cap           │
+│  thread_pool + thumb_pool: GThreadPool   │
+├──────────────────────────────────────────┤
+│  fw_cache_start(zoom, rotation)          │
+│  fw_cache_set_priority(window)           │
+│  fw_cache_set_velocity(state)            │
+│  fw_cache_stop()                         │
+└──────────────────────────────────────────┘
 ```
 
 **Thread safety.** MuPDF is *not* thread-safe per-document. The PDF backend opens the file `MAX_RENDER_INSTANCES` (8) times, each with its own `fz_context` + `fz_document` + per-instance mutex; render threads round-robin across them. Cloned contexts share font/image stores but `fz_page` / `fz_image` lazy-read from streams owned by the document; concurrent reads on a shared document corrupt state even via display lists. DjVuLibre and libarchive both require serialized access via single-mutex workers.
@@ -218,6 +219,7 @@ A floating `GtkRevealer` inside the root `GtkOverlay` (v0.80.0; was `AdwOverlayS
 - Tree view with expandable nodes
 - Click a node → navigate to that page/destination
 - Highlight current position in TOC as user scrolls
+- Filter entry (F9 opens the sidebar with the search bar armed when a TOC exists): typing filters both the fixed-layout and reflow TOC trees live
 - If document has no TOC → sidebar shows a "No table of contents" placeholder
 - Sidebar width: ~280px default, resizable is a nice-to-have
 
@@ -243,10 +245,10 @@ Custom `GtkWidget` subclass responsible for laying out and painting rendered pag
 
 **Rendering pipeline:**
 
-1. `FrameworkView` determines which pages are visible in the current scroll position
-2. Requests rendered surfaces from `FrameworkCache`
+1. `FwView` determines which pages are visible in the current scroll position
+2. Requests rendered surfaces from `FwCache`
 3. If cache hit → paint immediately via `gtk_snapshot_append_texture`
-4. If cache miss → paint a plain gray placeholder rect, queue priority render
+4. If cache miss → paint the Tier 0 thumbnail as a placeholder (a gray rect when no thumbnail exists yet), queue priority render
 5. Search highlights painted as semi-transparent overlay rectangles on top of page surfaces
 6. Link regions stored for cursor change and click handling
 
@@ -258,9 +260,9 @@ Custom `GtkWidget` subclass responsible for laying out and painting rendered pag
 
 **Selection and copy:**
 
-- Click-drag to select text (using backend's `get_text` with rectangle)
-- Ctrl+C to copy selected text
-- Selection rendered as blue semi-transparent overlay
+- Click-drag to select text (using backend's `get_text` with rectangle); double-click selects a word, triple-click a line (backends implementing `select_at`)
+- Ctrl+C to copy selected text (fixed-layout selection and reflow documents)
+- Selection rendered as blue semi-transparent overlay (per-line quads where the backend provides them)
 - Cursor changes to text cursor over selectable text areas
 
 **Link handling:**
@@ -298,7 +300,7 @@ The shipped menu (reading-view toggles are checkmark items backed by GSettings a
 └── About Framework
 ```
 
-Rotation has no menu entry; it is keyboard-only (Ctrl+Shift+Plus / Ctrl+Shift+Minus). There is no View Mode radio group: continuous scroll is the only shipped view mode for general documents (facing pages lives under Comic Layout; single-page mode is deferred, §14).
+Rotation has no menu entry; it is keyboard-only (Ctrl+R clockwise / Ctrl+Shift+R counter-clockwise). There is no View Mode radio group: continuous scroll is the only shipped view mode for general documents (facing pages lives under Comic Layout; single-page mode is deferred, §14).
 
 ### 3.5 Search Bar
 
@@ -307,7 +309,7 @@ A `GtkSearchBar` overlays the active reader in fixed-layout and reflow windows. 
 | Control | Behavior |
 |---------|----------|
 | Search entry | Type to search. Search begins on Enter or after GtkSearchEntry's built-in 150 ms debounce (no custom delay is set) |
-| Match count | Label showing "3 of 47 matches" |
+| Match count | Label showing "3 of 47" on fixed-layout documents (an ordinal plus total); reflow documents show the total only ("47"), since WebKit's find controller exposes no current index |
 | Previous match | Button, Enter+Shift or Shift+F3 |
 | Next match | Button, Enter or F3 |
 | Close | Escape or toggle button |
@@ -356,8 +358,8 @@ Vim-style `j`/`k` bindings were considered (Phase 18) and rejected: they cut aga
 
 | Action | Shortcut(s) |
 |--------|-------------|
-| Zoom in | Ctrl+Plus, Ctrl+= , Ctrl+Scroll Up |
-| Zoom out | Ctrl+Minus, Ctrl+Scroll Down |
+| Zoom in | Ctrl+Plus, Ctrl+= , Ctrl+Scroll Up (fixed-layout only) |
+| Zoom out | Ctrl+Minus, Ctrl+Scroll Down (fixed-layout only; reflow zooms via Ctrl+=/Ctrl+- and the Reading Settings controls) |
 | Fit width | Ctrl+1 |
 | Fit page | Ctrl+2 |
 | Actual size (100%) | Ctrl+0 |
@@ -376,10 +378,10 @@ Vim-style `j`/`k` bindings were considered (Phase 18) and rejected: they cut aga
 | Action | Shortcut(s) |
 |--------|-------------|
 | Toggle sidebar | F9 |
-| Fullscreen | F11 |
+| Fullscreen | F11 (Escape also exits, unless the search bar is open) |
 | Hide chrome (titlebar + TOC) | F12 |
-| Rotate clockwise | Ctrl+Shift+Plus |
-| Rotate counter-clockwise | Ctrl+Shift+Minus |
+| Rotate clockwise | Ctrl+R |
+| Rotate counter-clockwise | Ctrl+Shift+R |
 | Invert colors | Ctrl+I |
 | Reading ruler | F8 |
 | Magnifying loupe | F7 |
@@ -401,7 +403,8 @@ Vim-style `j`/`k` bindings were considered (Phase 18) and rejected: they cut aga
 | Reload document | Ctrl+Shift+O |
 | Print | Ctrl+P (fixed-layout windows only) |
 | Copy (selected text) | Ctrl+C |
-| Quit / Close window | Ctrl+Q, Ctrl+W |
+| Quit | Ctrl+Q |
+| Close window | Ctrl+W |
 | Keyboard shortcuts | Ctrl+?, F1 |
 
 ---
@@ -435,7 +438,7 @@ Framework registers as a handler for the above MIME types via its `.desktop` fil
 
 - Command line: `framework [FILE...]`: each file opens in its own window
 - `--version` / `-v`: print the version and exit
-- `--self-test [FILE]`: five-second smoke gate for CI / Flatpak builds (opens one document headlessly and reports)
+- `--self-test [FILE]`: five-second smoke gate for CI / Flatpak builds (opens one document headlessly and reports); compiled only in `-Dstress=true` builds
 - GtkFileDialog with filter for supported formats
 - Drag-and-drop onto window opens the file through the same open path as Ctrl+O, replacing the current document in that window (decided in code, v0.10: the `GtkDropTarget` hands the file to `fw_window_open_file`; single-document-per-window means one document per window, so a new file replaces the old rather than opening a second window)
 
@@ -528,6 +531,7 @@ framework/
 │   ├── fw-application.c/h      # FwApplication (single-instance GtkApplication)
 │   ├── fw-theme.c/h            # owned stylesheet + portal color-scheme reader
 │   ├── fw-window.c/h           # FwWindow (GtkApplicationWindow)
+│   ├── fw-format.c/h           # One format table: suffix + MIME classification and routing
 │   ├── fw-view.c/h             # FwView (custom GtkScrollable, paints all visible pages)
 │   ├── fw-cache.c/h            # Three-tier velocity-driven pre-cache engine
 │   ├── fw-document.c/h         # Abstract FwDocument interface + factory
@@ -568,7 +572,9 @@ framework/
 
 The stress/bench harness is gated by `-Dstress=true` (Phase 12, shipped):
 `meson_options.txt` at the root, `tests/` with `stress/`
-(the stress tests and the bench-* benchmarks), and `scripts/`.
+(the stress tests and the bench-* benchmarks) and `scripts/`
+(the triage/replay developer scripts live at `tests/scripts/`, not a
+root `scripts/`).
 
 ### 8.2 Naming Conventions
 
@@ -587,7 +593,7 @@ Primary distribution method. Framework is Flatpak-first. The manifest at the pro
 
 - **Runtime:** `org.gnome.Platform//50` + `org.gnome.Sdk//50`
 - **Modules:** `djvulibre` (autotools, `--disable-static --disable-desktopfiles`), `mupdf` (project Makefile, `HAVE_X11=no HAVE_GLUT=no HAVE_LIBCRYPTO=no shared=yes USE_SYSTEM_LIBS=no` (bundled third-party libs are simpler than runtime equivalents), `framework` (meson, release buildtype). `libarchive` comes from the freedesktop runtime under GNOME 50; no module needed.
-- **Permissions (`finish-args`):** no network, no broad filesystem. `--device=dri` for GPU. `--socket=wayland` + `--socket=fallback-x11`. Read-only `--filesystem=xdg-documents` / `--filesystem=xdg-download` / `--filesystem=xdg-desktop` for command-line invocations. Anything else reaches Framework via the Document portal automatically (GtkFileDialog and drag-and-drop both go through it).
+- **Permissions (`finish-args`):** no network, no broad filesystem. `--device=dri` for GPU. `--share=ipc` (GL graphics handshake) + `--socket=wayland` + `--socket=fallback-x11`. Read-only `--filesystem=xdg-documents` / `--filesystem=xdg-download` / `--filesystem=xdg-desktop` for command-line invocations. Anything else reaches Framework via the Document portal automatically (GtkFileDialog and drag-and-drop both go through it).
 - **Portals consumed:** `org.freedesktop.portal.FileChooser` (for file picks), `org.freedesktop.portal.Print` (for `Ctrl+P`), `org.freedesktop.portal.OpenURI` (for external link clicks via `GtkUriLauncher`). All are auto-included by the SDK's portal wiring; no explicit `--talk-name=` flags needed.
 
 ### 9.2 AppStream Metadata

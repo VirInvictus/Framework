@@ -27,6 +27,16 @@ jobs:
               repo: context.repo.repo,
               ref: `tags/${tag}`,
             });
+            if (ref.data.object.type !== 'tag') {
+              // A lightweight tag points straight at the commit, so there
+              // is no annotation to publish; getTag on the commit SHA would
+              // fail with a confusing type error. Fail with the actual rule.
+              core.setFailed(
+                `${tag} is a lightweight tag. The house rule is an annotated ` +
+                `tag whose message is the verbatim patchnotes entry; retag ` +
+                `with git tag -a and push again.`);
+              return;
+            }
             const tagObj = await github.rest.git.getTag({
               owner: context.repo.owner,
               repo: context.repo.repo,

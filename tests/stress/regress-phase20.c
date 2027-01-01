@@ -315,13 +315,29 @@ test_cbr_cancel_probe (const char *dir)
   guint changes = 0;
   g_signal_connect (doc, "geometry-changed",
                     G_CALLBACK (count_geometry_changes), &changes);
+
+  /* Scrubbing (cancel_gen bumps) right after open aborts page renders
+   * but must NOT kill the one-shot background dimension probe: the old
+   * behavior left dims_probed latched with the cover's default sizes
+   * for the whole session (#69). The probe completes and posts. */
   fw_document_cancel_render (doc);
+  fw_document_cancel_render (doc);
+
+  gint64 deadline = g_get_monotonic_time () + 10 * G_USEC_PER_SEC;
+  while (changes == 0 && g_get_monotonic_time () < deadline) {
+    while (g_main_context_iteration (NULL, FALSE)) {}
+    g_usleep (2000);
+  }
+  g_assert_cmpuint (changes, >=, 1);
+
+  /* Closing the document still tears down promptly: the probe watches
+   * the close-only probe_cancelled flag, and the GTask's strong ref
+   * releases once the worker bails. */
   GWeakRef weak;
   g_weak_ref_init (&weak, doc);
   g_object_unref (doc);
   wait_for_release (&weak);
   g_weak_ref_clear (&weak);
-  g_assert_cmpuint (changes, ==, 0);
 }
 
 static void
@@ -725,9 +741,14 @@ test_state_legacy_view_mode_tolerated (void)
 static void
 test_state_corrupt_entries (void)
 {
-  /* Promote criticals to abort for this whole run: the invariant under
-   * test is "no criticals", and this makes any violation loud. */
-  g_log_set_always_fatal (G_LOG_LEVEL_CRITICAL);
+  /* Promote criticals to abort for this run: the invariant under test
+   * is "no criticals", and this makes any violation loud. Save the
+   * previous mask and restore it on the way out — leaving CRITICAL
+   * installed silently dropped G_LOG_LEVEL_WARNING from the fatal set
+   * for every test after this one. Same pattern as the reload-recovery
+   * test's saved_fatal dance. */
+  GLogLevelFlags saved_fatal = g_log_set_always_fatal (G_LOG_FATAL_MASK);
+  g_log_set_always_fatal (saved_fatal | G_LOG_LEVEL_CRITICAL);
 
   /* $XDG_DATA_HOME is isolated in main() before GTK resolves it (GLib
    * caches the dir at first use, so a test-time setenv is too late).
@@ -798,6 +819,8 @@ test_state_corrupt_entries (void)
   g_assert_false (json_object_has_member (root, "/tmp/array-entry.pdf"));
   g_assert_false (json_object_has_member (root, "/tmp/number-entry.pdf"));
   g_assert_true (json_object_has_member (root, "/tmp/valid.pdf"));
+
+  g_log_set_always_fatal (saved_fatal);
 }
 
 /* ── F9 filter reveal (#42 pin) ───────────────────────────────────── *

@@ -17,7 +17,6 @@
 #include "fw-debug.h"
 #include "corpus-root.h"
 
-#include <gtk/gtk.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -46,7 +45,6 @@ int
 main (int argc, char **argv)
 {
   fw_debug_init ();
-  gtk_init ();
 
   const char *path  = NULL;
   const char *query = NULL;
@@ -74,6 +72,18 @@ main (int argc, char **argv)
   }
   int page_count = fw_document_get_page_count (doc);
   printf ("stress-search-cache: %d pages, query=\"%s\"\n", page_count, query);
+
+  /* The per-page stext cache holds at most FW_STEXT_CACHE_CAP entries
+   * (default 512). On a doc larger than the cap, a sequential warm pass
+   * thrashes the LRU — every lookup evicts the next page before it is
+   * reached — and measures OS file caches instead of the stext cache.
+   * Raise the cap to cover the whole document so the warm pass
+   * genuinely exercises cache hits; the default-cap eviction policy
+   * itself is production behavior and stays untouched. The cap is read
+   * once on first use, so setting it before the cold pass binds. */
+  char cap_buf[16];
+  g_snprintf (cap_buf, sizeof cap_buf, "%d", page_count + 1);
+  g_setenv ("FW_STEXT_CACHE_CAP", cap_buf, TRUE);
 
   /* Cold pass — every page extracts stext for the first time. */
   gint64 t0 = g_get_monotonic_time ();

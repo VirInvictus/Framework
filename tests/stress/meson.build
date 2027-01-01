@@ -146,7 +146,10 @@ test('regress-phase20',
   env: ['G_TEST_SRCDIR=' + meson.project_source_root(),
         'G_TEST_BUILDDIR=' + meson.project_build_root()],
   timeout: 60,
-  protocol: 'exitcode',
+  # TAP: the binaries emit GLib TAP, so per-case SKIPs (display-gated
+  # cases) surface in the Meson summary instead of vanishing into a
+  # flat OK exit code.
+  protocol: 'tap',
   is_parallel: false,
 )
 
@@ -170,9 +173,13 @@ test('regress-window-seams',
         'G_TEST_BUILDDIR=' + meson.project_build_root(),
         # FwWindow reads the app GSettings schema from the in-tree
         # compiled cache.
-        'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data'],
+        'GSETTINGS_SCHEMA_DIR=' + meson.project_build_root() / 'data',
+        # Keep FwWindow/FwView off the host user's live dconf: a host
+        # prefer-fixed-layout=true would silently reroute the reflow
+        # opens this test drives.
+        'GSETTINGS_BACKEND=memory'],
   timeout: 180,
-  protocol: 'exitcode',
+  protocol: 'tap',
   is_parallel: false,
 )
 
@@ -194,7 +201,7 @@ test('regress-selftest',
         'G_TEST_BUILDDIR=' + meson.project_build_root(),
         'FW_TEST_BIN=' + meson.project_build_root() / 'src' / 'framework'],
   timeout: 60,
-  protocol: 'exitcode',
+  protocol: 'tap',
 )
 
 # Final-audit regression net (2026-09-13): the HIGH fixes and the
@@ -214,7 +221,7 @@ test('regress-final-audit',
   # 30 s is generous for a test that runs in well under a second; it
   # bounds the damage if the INDX loop ever regresses (it hangs hot).
   timeout: 30,
-  protocol: 'exitcode',
+  protocol: 'tap',
   is_parallel: false,
 )
 
@@ -240,7 +247,6 @@ test('regress-webview-anchor',
   # WebKit spawns its own UI/web processes on first use; give the
   # display-backed run room. Headless runs exit immediately.
   timeout: 180,
-  protocol: 'exitcode',
-  is_parallel: false,
+  protocol: 'tap',
   is_parallel: false,
 )

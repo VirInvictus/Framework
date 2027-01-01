@@ -273,6 +273,15 @@ main (int argc, char **argv)
                    test_window_print_reload_seams);
   int status = g_test_run ();
 
+  /* Remove the isolated state tree (framework/state.json under it):
+   * a bare g_free leaked the /tmp directory on every run. */
+  char *sub = g_build_filename (state_dir, "framework", NULL);
+  char *json = g_build_filename (sub, "state.json", NULL);
+  g_remove (json);
+  g_rmdir (sub);
+  g_rmdir (state_dir);
+  g_free (json);
+  g_free (sub);
   g_free (state_dir);
   return status;
 }

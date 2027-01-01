@@ -365,6 +365,7 @@ typedef struct {
   FwCache *cache;
   int      page;
   double   zoom;
+  guint    cancel_gen;   /* cancel generation at enqueue time */
 } ThumbJob;
 
 static void
@@ -402,6 +403,16 @@ thumb_worker (gpointer data, gpointer user_data)
     te->rendering = FALSE;
     FW_TRACE_MEM ("thumb stored: page=%d surface=%p", job->page, (void *) surface);
     schedule_redraw (self);
+  } else if (job->cancel_gen != self->cancel_gen) {
+    /* The render was aborted by a scrub (fw_cache_set_velocity bumps
+     * cancel_gen and cancels in-flight document renders). That is not
+     * a render failure: leave the page retryable instead of latching
+     * te->failed, which would grey-box the thumbnail for the rest of
+     * the session. Same contract as render_worker's mid-render cancel
+     * path below. */
+    te->rendering = FALSE;
+    FW_TRACE_CACHE ("thumb cancelled mid-render: page=%d (retryable)",
+                    job->page);
   } else {
     te->rendering = FALSE;
     te->failed = TRUE;
@@ -1066,6 +1077,9 @@ fw_cache_get_thumbnail (FwCache *self, int page, double page_w, double page_h)
   job->cache = self;
   job->page  = page;
   job->zoom  = zoom;
+  /* Captured under lock so a scrub that lands mid-enqueue can't race
+   * the generation snapshot. */
+  job->cancel_gen = self->cancel_gen;
 
   if (self->thumb_pool)
     g_thread_pool_push (self->thumb_pool, job, NULL);

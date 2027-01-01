@@ -329,7 +329,11 @@ fw_document_new_for_path (const char *path, GError **error)
 {
   g_return_val_if_fail (path != NULL, NULL);
 
-  const char *dot = strrchr (path, '.');
+  /* Suffix detection reads the basename only: a path like
+   * "/some.dir/noext" carries no extension, and reporting ".dir/noext"
+   * as one is wrong. */
+  g_autofree char *base = g_path_get_basename (path);
+  const char *dot = strrchr (base, '.');
   if (!dot) {
     g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
                  "Cannot determine file type: no extension");

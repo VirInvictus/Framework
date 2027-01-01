@@ -8,7 +8,12 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.0.17 (2026-12-31):** Rotated-view coordinates, DjVu multi-word search and link hitboxes, scrub-proof thumbnails and the comic size probe, WebView lifecycle hardening, test-harness fixes, and the docs reconciliation (#61-#63, #69-#73, #79-#81). See [patchnotes.md](patchnotes.md).
 - **v1.0.16 (2026-12-31):** PDF attachment saves, reflow search and keyboard fixes, ebook sanitization, and Landlock fallback (#64–#67, #74). See [patchnotes.md](patchnotes.md).
+- **v1.0.15 (2026-12-20):** Display-backed tests in CI and docs aligned with verified reality (#41, #43, #44, #54, #55). See [patchnotes.md](patchnotes.md).
+- **v1.0.14 (2026-12-20):** One format source, honest print, manual reload, surviving watch (#45, #47, #50, #51). See [patchnotes.md](patchnotes.md).
+- **v1.0.13 (2026-12-20):** State bounds, honest labels, EPUB URL decoding, F9 filter (#37-#40, #42, #46). See [patchnotes.md](patchnotes.md).
+- **v1.0.12 (2026-12-20):** Reading positions restored honestly, native install repaired, DjVu pin refreshed (#49, #52, #53). See [patchnotes.md](patchnotes.md).
 - **v1.0.11 (2026-12-18):** TOC filtering in both sidebars, reflow parity fixes, Landlock TCP deny + TSYNC, shared helpers, dead artifacts removed (#21, #22, #25, #26, #27, #28). See [patchnotes.md](patchnotes.md).
 - **v1.0.10 (2026-12-18):** Docs reconciled with code and superseded files pruned (#23, #24). See [patchnotes.md](patchnotes.md).
 - **v1.0.9 (2026-12-18):** Stress harness fails loudly and reflow formats gain synthetic CI coverage (#7, #8). See [patchnotes.md](patchnotes.md).
@@ -292,7 +297,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 *From the full-codebase audit after the reflow-search work. The codebase is in good shape; these are refinements, not rot. Items marked done were applied during the audit pass; the rest are tracked for when they're worth the change. None are blockers.*
 
 ### Remaining (lower priority; none are blockers)
-- [ ] **Split `fw-window.c` (2,934 lines at the final-audit pass; 2,936 after the v0.83.0 dialog-helpers extraction; 2,551 when this box was written, 3,030 at the Phase 20 sweep)**: cleanly sectioned but large. The dialog/row helpers moved out in v0.83.0 (`fw-dialog-widgets.c`); remaining extraction candidates are the ~400-line `build_ui` constructor (→ `build_header_bar` / `build_search_bar` / … helpers) and the action handlers. Cohesive as-is, so this is polish. (Explicitly deferred in v0.67.0: high churn / low value, best done alongside the Phase 15 1.0 restructuring.)
+- [ ] **Split `fw-window.c` (2,934 lines at the final-audit pass; 2,936 after the v0.83.0 dialog-helpers extraction; 3,334 at the v1.0.17 docs pass)**: cleanly sectioned but large. The dialog/row helpers moved out in v0.83.0 (`fw-dialog-widgets.c`); remaining extraction candidates are the ~400-line `build_ui` constructor (→ `build_header_bar` / `build_search_bar` / … helpers) and the action handlers. Cohesive as-is, so this is polish. (Explicitly deferred in v0.67.0: high churn / low value, best done alongside the Phase 15 1.0 restructuring.)
 
 ### Done in v0.67.0 (the rest of the audit list + format/feature items)
 - [x] **DjVu `get_text` rectangle filtering**: selection now copies only the words inside the rect (DjVu bottom-left pixel space, y-flipped) instead of the whole page. Coordinate convention is DjVu's documented one; precision worth an in-app confirm.
@@ -328,14 +333,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 ---
 
 ## Deferred (v2.0+ / Strictly Out of Scope for 1.0)
-*Listed so the architecture doesn't preclude them. 1.0 has shipped; these ranks now live in Phase 21 below (single-page is rank 8, thumbnail sidebar rank 7, presentation rank 16, configurable keybindings rank 15). This section records the original post-1.0 list.*
-
-- [ ] Single page view mode
-- [ ] Thumbnail sidebar (alternative to TOC)
-- [ ] Annotations (highlight, underline; stored externally)
-- [ ] Presentation mode (page-at-a-time, no chrome)
-- [ ] Smooth pinch-to-zoom on touchscreens
-- [ ] Configurable keybindings via GSettings
+*Superseded by Phase 21's ranked lane above: single-page is rank 8, thumbnail sidebar rank 7, presentation rank 16, configurable keybindings rank 15, pinch-to-zoom rank 11. External annotations stay out of scope for 1.0 per spec §14 (rank 17 when that opens); no separate list is kept here.*
 
 ## Phase 20: Code Sweep & Stability Hardening (2026-08-23)
 *Context: Identified permanent cancellation locks and memory leaks during sweep. (Numbered Phase 20 as of 2026-09-04: the section was originally written as a second "Phase 19", colliding with the de-adwaita decision record above. No box text changed, only the number and this note; patchnotes and older audit citations saying "Phase 19" for the sweep mean this section.)*
@@ -358,120 +356,11 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## AUDIT_THREE reconciliation (2026-09-04)
 
-*Findings from the workspace audit (`~/.gitrepos/AUDIT_THREE.md` §3), filed
-here before fixing per the audit's own rule. The hygiene box below is the
-audit's Stage 0 work package for this repo; the Phase 20 sweep boxes above
-are its Stage 5 packages. Two decisions this audit routes to Brandon are
-recorded open at the end.*
+*Shipped record (detail: the v0.82.1 patchnotes and git history): Stage 0 docs/CI repair landed in v0.82.1; the parked hyphenation branch was pushed to origin as backup (Brandon's call, 2026-09-12); the tag policy was decided forward-only from v1.0.0 and executed with the v1.0.0 anchor tag (2026-09-13).*
 
-- [x] **Stage 0 hygiene (docs/CI repair).** The CI workflow still installed
-      and named `libadwaita-devel` and its comment claimed the app requires
-      libadwaita (dropped at v0.80.0); AGENTS.md's test-suite list omitted
-      the registered `stress-reflow` and claimed the corpus default was
-      `/home/bdkl/docs/Calibre Library/` when the registered tests default
-      to the gitignored `.testfiles/`; `tests/README.md` still said
-      pagination and highlight rendering live in the deleted
-      `FwReflowView`; spec §1 said reflowables never reflow and always
-      take the `fz_layout_document(600, 900, 11)` pass, contradicting
-      spec §2.4's WebKit pipeline, while the header tracked v0.80.0; the
-      metainfo screenshots placeholder named a nonexistent `main.png`
-      (resolved with the real wiring under the 1.0 Screenshots item, not
-      here); the Flatpak manifest skip-list named seven reference
-      directories removed in v0.39.0 (now: the three live clones plus
-      `.testfiles`, whose copyrighted documents must never enter a build
-      context); the stale `pick-it-up.md` handoff doc (four releases old,
-      self-marked "delete or refresh") deleted; the duplicate "Phase 19"
-      renumbered to Phase 20. Spec §8.1's "tests/ not present yet" note
-      and the symbolic-icon TODO were caught in the same pass; both long
-      shipped. (v0.82.1)
-- [x] **Parked branch backup (§5.10; Brandon's call).** The
-      `parking/phase-16-hyphenation` branch (Phase 16 Pillar 1,
-      commit `88d2e72`) used to exist only on this machine.
-  *(DECIDED 2026-09-12 (Brandon): push the branch to origin as backup; pushed the same evening, so the single-disk risk is closed.)*
-- [x] **Tag backlog (§5.10/§5.12; Brandon's call).** Framework has zero
-      tags across ~20 shipped releases; the Flathub path hard-requires a
-      tag, so at minimum 1.0.0 gets one. Whether to backfill the history
-      or tag forward-only from 1.0.0 is the same workspace-wide policy
-      question the audit raises; not decided here.
-  *(DECIDED 2026-09-12 (Brandon): forward-only from v1.0.0; one exemption note covers the ~20 prior releases, no backfill. EXECUTED 2026-09-13: v1.0.0 is the first tag; the exemption lives in the 1.0.0 patchnotes intro, which is the tag message.)*
+## New findings 2026-09-12 (six-lens full audit)
 
-## New findings 2026-09-12 (six-lens full audit; detail: audit/FULL-AUDIT-2026-09-12.md, Wave 4)
-
-- [x] **HIGH: DjVu search/text/links/TOC use the shared ddjvu context
-      without render_lock**, racing the render workers (UB; search runs on
-      a worker thread, get_links on mouse motion). Take render_lock around
-      every ddjvu_document_get_* call in the four functions. *(Fixed
-      v1.0.1, commit e4ee1ab 2026-09-14: the lock covers fetch, walk, and
-      release across outline/pagetext/pageanno and the links walk's
-      pageinfo, and the miniexps return to the pool; re-verified call by
-      call during the 2026-11-13 ring audit.)*
-- [x] **HIGH: MOBI INDX parser infinite loop + unbounded memory on
-      crafted input** *(Half fixed v1.0.1 (6e8493b): the while loop's
-      break. The remaining half -- the fixed-count loop's zero-length
-      skip and the uncapped total -- moved to the tracker 2026-11-13 as
-      issue #3. SHIPPED v1.0.3 (2026-11-17): the fixed-count loop
-      breaks on a zero-length varlen (the sibling loop's guard), which
-      also bounds its work and memory to the record's readable bytes;
-      the issue's billion-iteration premise was corrected -- value_count
-      and num_values are both guint8, so the product caps at 65,025.
-      Pinned by regress-final-audit /mobi-indx-fixed-count, verified
-      failing against the unfixed parser and passing with the guard,
-      suite clean under ASan+UBSan.)*
-- [x] **Thread/lifetime fixes** (FwCache UAF window, CBR fz_try locals,
-      DjVu miniexp leaks, ExtractCtx raw FwWindow, MOBI get_resources
-      over-refs) *(Moved to the tracker 2026-11-13 as issue #4; five
-      memory-safety defects, one backend pass. CLOSED 2026-11-17 as
-      already shipped: the migration carried the stale 2026-09-12
-      wave-4 text, but the final-audit pass had fixed all five the same
-      week -- cache in-flight count, CBR volatile locals, ExtractCtx
-      owned refs, and the MOBI get_resources fix in 1bf4a00; the DjVu
-      miniexp releases in e4ee1ab, the very commit whose
-      release-on-all-paths behavior the ring audit itself re-verified
-      call by call. The 2026-11-17 code read confirmed every fix
-      present at every site (fw-cache.c in_flight, fw-document-cbr.c
-      volatile fz_try locals, fw-document-djvu.c releases on all four
-      callers, fw-window.c ExtractCtx owned refs,
-      fw-reflow-document-mobi.c transfer-none get_resources), and all
-      fix commits are ancestors of v1.0.1. Issue #4 closed with that
-      evidence; no code change.)*
-- [x] **Dead surface:** the reading-two-column toggle has zero consumers
-      (the FwReflowView it drove was deleted in v0.76) - remove key +
-      switch + F10 branch or reimplement as CSS columns.
-      *(Removed 2026-09-13, the recorded lean: the `reading-two-column`
-      schema key (whose description still named the deleted widget), the
-      Reading Settings "Layout" switch, and the reflow F10 branch are
-      gone. F10 stays on Facing Pages, which is what the shortcuts dialog
-      already documented.)*
-- [x] **Docs sweep before the tag (spec 6.2 GSettings table is fiction;
-      roadmap's kinetic default claim is backwards; menu/shortcut tables
-      stale; README "planned" labels on shipped parsers; format lists
-      disagree across four docs).** The full list is in the audit ledger.
-      *(Done 2026-09-13: spec 6.2 rewritten from the shipped schema (the
-      ten fictional keys are gone); spec 3.4 menu rebuilt from the real
-      one; spec 3.3 marks single-page as deferred; spec 4 rebuilt from the
-      accel table + shortcuts dialog (j/k and Ctrl+A removed, F4-F12 added);
-      the nonexistent `sidebar-width` claim and the stale "planned"
-      symmetric-±10 line removed; spec 13 no longer claims publisher CSS is
-      missing; kinetic-default correction note added to the v0.14 box;
-      README lede/metadata format lists gain CB7/CBT/TXT, both "(planned)"
-      labels replaced with the shipped versions, F12 + shortcuts-dialog rows
-      added, publisher styles/progress/ComicInfo/F12 features documented;
-      tests/README gains regress-phase20; AGENTS.md gains TXT, fw-comicinfo
-      and fw-dialog-widgets; metainfo gains TXT; *.fb2.zip added to the
-      file-dialog filter to match the shipped support.)*
-- [x] **Blitz candidates:** the 1.0.0 maintenance pass and the announcement
-      retrospective shipped in the v1.0.0 release commits (2026-09-13);
-      vir-gtk-capi adoption was superseded when the vir-gtk C API lane was
-      retired; the post-1.0 ranks (reflow auto-reload parity, thumbnail
-      sidebar, presentation mode, single-page view, the S-bundle,
-      fw-window.c split) moved into Phase 21 below, which owns them now.
-      Box closed 2026-12-18. (Historical note named CLAUDE.md before the
-      AGENTS.md rename.)
-- [x] **GitHub presentation (workspace batch):** shipped. The repo
-      description and topics were reworked live on GitHub (cpp dropped;
-      pdf/xps/mobi/epub/cbz/flatpak/wayland among the live topics).
-      Verified against the live repo 2026-12-18.
-
+*Shipped record (detail: audit/FULL-AUDIT-2026-09-12.md, the patchnotes, and issues #3/#4): the HIGH DjVu lock race and the MOBI INDX loop closed in v1.0.1 and v1.0.3; the thread/lifetime family closed with v1.0.1 (issue #4 closed 2026-11-17 as already shipped); the dead reading-two-column surface removed 2026-09-13; the docs sweep landed 2026-09-13; the blitz candidates moved to Phase 21; the GitHub description and topics were reworked live on the repo.*
 
 ## Phase 21: Post-1.0 Feature Lane (final audit, ranked)
 *The audit's lens-4 proposals, slotted in recorded rank order (2026-09-15). Boxes are the lane, not a schedule: work starts top-down when the blitz closes. §13 was amended the same day (see spec): continue-reading recents and navigation bookmarks are ruled viewer state, unblocking ranks 12-13.*
@@ -481,7 +370,7 @@ recorded open at the end.*
 - [ ] **Window geometry persistence (rank 3)**: 900x700 hardcoded every launch (`fw-window.c`); store last geometry in state/GSettings and restore maximized/fullscreen state. The most frequent daily papercut a viewer can have.
 - [ ] **Recolor light/dark keys (rank 4)**: `recolor-light` / `recolor-dark` GSettings keys plumbed into the existing color-matrix constants (the recorded v0.22 follow-up; the full zathura-style customization).
 - [ ] **Reading measure control (rank 5)**: `--measure: 38em` hardcoded in the reading CSS (`fw-reflow-html.c`); one schema key + one Reading Settings row benefits every reflow format.
-- [ ] **Reflow print parity or honest disable (rank 6)**: Ctrl+P is a silent no-op on reflow formats (`act_print` early-returns; reflow never sets `self->document`). Either `WebKitPrintOperation` (already linked) or a visible "not printable" message; decide at implementation time.
+- [x] **Reflow print parity or honest disable (rank 6)**: SHIPPED v1.0.14 as the honest disable (#45): Print is enabled only on fixed-layout windows and is disabled on empty and reflow windows, pinned by `regress-window-seams`.
 - [ ] **Thumbnail sidebar (rank 7)**: the expensive half (persistent thumbnail tier) shipped Phase 2; a GtkGridView rail alongside the TOC fixes comics and scanned PDFs. Rotation rendering stays at 0 per the polish note below.
 - [ ] **Single-page view mode (rank 8)**: prerequisite for presentation mode. The dormant `view_mode` state key was removed in v1.0.13 (written, never read); define the key when this box actually lands. Lives in Deferred below until it opens.
 - [ ] **stext render-time pre-warm (rank 9)**: the recorded Sumatra `RenderCache.cpp:790` follow-up (Phase 11 Tier 1 box): extract stext during render-worker success. Touches the render hot loop; stress suite after.
@@ -498,37 +387,14 @@ recorded open at the end.*
 - [ ] **Test-harness leftovers (rank 20)**: bench JSON output + regression diff, `tests/lsan.supp` for the leak-sanitizer pass, the FwCache pretty-printer placeholder.
 - [ ] **Split `fw-window.c` (rank 21; on explicit go)**: kept tracked (2026-09-15, Brandon): no reader value; the named candidates are the ~400-line `build_ui` constructor and the action handlers. See the Remaining box above.
 
-### Final audit 2026-09-13 (THE FINAL AUDIT: NEW findings, one line each; full detail in audit-final/Framework/FINAL-REPORT.md)
-- [x] **HIGH (NEW): PDF metadata stack out-of-bounds
-  *(DONE 2026-09-15: one-line clamp of n to sizeof buf - 1 in metadata_lookup; ASan-verified on a crafted 1024-byte-title PDF; pinned by regress-final-audit /pdf-metadata-clamp + /pdf-metadata-roundtrip.)* (fw-document-pdf.c:1258-1262): metadata_lookup treats fz_lookup_metadata's return as a buffer length; MuPDF documents it as the UNTRUNCATED size, so a PDF with Title/Author/Keywords > 1023 bytes overruns the 1024-byte stack buffer via Document Properties.** One-line clamp of n to sizeof buf - 1.
-- [x] **HIGH (CONFIRMED): DjVu ddjvu_document_get_* calls run unlocked
-  *(DONE 2026-09-15: render_lock covers the fetch, the miniexp walk, and the pageinfo probes in all four queries; ddjvu_miniexp_release added on every path (the leak fixed in the same commit); the lock-discipline/miniexp-ownership header paragraph written. Pinned by regress-final-audit /djvu-locked-queries.)* against the shared context, racing render workers** (fw-document-djvu.c:409,496,521,549,565,597,640). Take render_lock around all of them; add the lock-discipline header paragraph.
-- [x] **HIGH (CONFIRMED): MOBI INDX second-pass infinite loop on read_var_len length 0**
-  *(DONE 2026-09-15: the CNCX vl.length == 0 guard ported; pinned by regress-final-audit /mobi-indx-zero-len with a hand-built AZW3 whose INDX claims 127 varlen bytes from the record's last byte; verified it hangs hot without the guard.)* (fw-mobi-parser.c:604-610; the CNCX loop has the guard, this pass does not).
-- [x] MED: Memory-safety family:
-  *(DONE 2026-09-15: all seven, one commit; cache in-flight count, ExtractCtx owned refs + document capture, MOBI bare get_resources, EPUB/FB2 256 MB entry caps, MOBI </style guard, hdr_length in gsize, CBR volatile fz_try locals + the CRITICAL RULES header block. ASan+UBSan pass: 7/8 with the documented corpus-soak RSS exception.)* cache rendering-bool reset defeats the eviction guard (fw-cache.c:681 vs 796-808, replace with in-flight count); ExtractCtx raw window* across the portal async (fw-window.c:886-897; the "weak: not refed" comment manufactures a lifetime guarantee that does not exist); MOBI get_resources extra ref never dropped (transfer-none contract); EPUB/FB2 archive entries uncapped; MOBI inline <style> breakout missing the EPUB "</style" guard; MOBI hdr_length 32-bit overflow; CBR non-volatile fz_try locals.
-- [x] MED: Dead-code sweep:
-  *(DONE 2026-09-15: all six removals approved via prompts and executed, one hygiene commit per interface: cache dead API, webview PositionRequest machinery, MOBI eager GdkTexture decode, cmp comparators, fw_document_close wrapper + slot, reflow close chain.)* fw_cache_get_page + fw_cache_page_ready (zero callers); webview PositionRequest machinery (~55 lines, duplicated by the live user-script path); MOBI eager GdkTexture decode (never read); fw_document_close wrapper + reflow close chain (both dead lifecycles); cmp_uint/cmp_guint32 duplicates.
-- [x] MED: Docs residue:
-  *(DONE 2026-09-15: text/plain in the desktop MimeType; the DnD decision recorded in spec 5.3; section 2 renumbered sequentially with real state keys; fallback claim qualified for TXT/MD; all named CLAUDE/README/roadmap/tests-README stale bits fixed; the gschema descriptions moved to the WebKit vocabulary.)* desktop MimeType missing text/plain (TXT claimed by spec + shipped in the file dialog); spec drag-and-drop still "TBD" (decided in code v0.10); two sections numbered 2.4 + state-sketch keys zoom/scroll_y (code: zoom_level/scroll_position); fallback-to-MuPDF claim false for TXT/MD under fixed-pages mode; AGENTS.md stale bits ("three stress tests" → seven, 6/7 ASan posture, Phase 6 open → shipped, get_resources "EPUB-only" → EPUB+MOBI, reflow gate missing Markdown, scope list missing TXT, Calibre-Library-as-default-corpus); roadmap corpus-root box + screenshots box + fw-window line count; README HiDPI shipped-claim + Phase 13.1 parenthetical + "5-figure" textbook; spec search debounce 300ms → GtkSearchEntry 150ms default; tests/README FW_TEST_CORPUS_ROOT is runtime, not configure-time.
-- [x] MED: Em-dash ban:
-  *(DONE 2026-09-15: zero rendered em-dashes across roadmap, README (entities included), CLAUDE, spec, tests/README, foliate-rewrite (file since deleted), and the patchnotes title + newest entries; all listed slop kills applied except the AGPL sentence trio, deliberately kept verbatim-per-document for licensing clarity.)* 348 rendered violations (roadmap 152 bold-label separators, README 68 including mdash entities, AGENTS.md 47, foliate-rewrite 47, spec 29); plus slop kills: "Best-in-Class UX" Phase-14 tagline, "Leveraging", "Seamless Auto-Reload", "marquee delivery", "design north star", "utilizing", "seamless" duplicated across README/roadmap, "core performance differentiator" duplicated spec/CLAUDE.
-- [x] MED: GitHub:
-  *(DONE 2026-09-15: manifest bumped to MuPDF 1.28.2 + x-checker-data on both sources; CI hardened (SHA pin, concurrency, weekly schedule probe, stress harness compiles, regress targets run); release.yml publishes the tag annotation verbatim; dependabot (actions-only) + a bug template added; the no-force-push rulesets are active on main and v* tags per Brandon's go. Flathub: submission prep done (docs/flathub-submission.md), the submission itself rides the blitz release tag per decision.)* manifest bundles MuPDF 1.27.1 while dev/CI link 1.28.2 (bump + stress soak before the next Flatpak build); Flathub gate now open (type:git+tag verified); submission prep + x-checker-data on Brandon's go; no tag-triggered release automation; CI hardening (SHA pin, concurrency, schedule probe, compile the stress harness); optional no-force-push ruleset for the v1.0.0 anchor; issue template + actions-only dependabot.
-- [x] LOW: Robustness:
-  *(DONE 2026-09-15: coords zero-init, fz_try-wrapped handler registration at both sites, 64-level recursion caps on the three miniexp walkers, guint32 MOBI record index, CBR cross-thread read documented as deliberate.)* DjVu coords[4] uninitialized on short rect annotations; fz_register_document_handlers outside fz_try (pdf:331, cbr:588); miniexp walker recursion unbounded; MOBI guint16 truncation; CBR width/height cross-thread reads formally UB.
-- [x] LOW: Comment truth batch (19 items, FINAL-REPORT L5):
-  *(DONE 2026-09-15: all items corrected; O1 fw-window.c module header and O3 the no-source-globs comment landed in the same pass; O2 the CBR setjmp block rode the memory-safety commit; the fw-webview.h registry wording verified accurate as-is.)* window reflow-search fields that live in fw-webview, kinetic-scrolling ownership parenthetical, MOBI block-model ghosts, "FB2/TXT to come", residual FwReflowView refs, epub_encryption_is_drm cross-ref, cache header strategy/window numbers, "display lists", unreachable thumb_worker branch, CBR header threading paragraph, DjVu stale search comment pair, fw-state.h reflow_block dead field, fw-sandbox Phase-15 wording, zoom-storm header, fw-webview registry mechanism.
-- [x] LOW: Housekeeping:
-  *(DONE 2026-09-15: .claude/settings.local.json deleted and /.claude/ + /.cache/ ignored by the repo; both .gitignore tombstones pruned; compile_commands.json now a relative symlink with the recreate step documented in AGENTS.md; i18n scaffold left as boilerplate per the audit.)* delete .claude/ + add /.claude/ and /.cache/ to repo .gitignore; relative compile_commands.json symlink + document the recreate step; prune framework-spec.md and claude.run .gitignore tombstones; i18n scaffold implies translatability that does not exist (localization = full string-marking pass).
-- [ ] Feature candidates logged (FINAL-REPORT L4, ranked):
-  *(SLOTTED 2026-09-15 as Phase 21 above, in rank order. The two gated items were ruled the same day: both §13 amendments granted (continue-reading recents and state.json bookmarks are viewer state); the Markdown highlighter rides a hand-rolled tokenizer, no new dependency; the fw-window split stays tracked on explicit go.)* reflow auto-reload parity (#1); PDF page labels; window geometry persistence; recolor light/dark keys; reading measure control; reflow print parity-or-disable; thumbnail sidebar; single-page mode; stext pre-warm; Markdown local images (syntax highlighting = the one dependency-flagged item); pinch-zoom; DjVu margin-crop; idle cursor hide. §13-GATED on Brandon's ruling: Open Recent, navigation bookmarks.
+### Final audit 2026-09-13 (THE FINAL AUDIT)
 
-**CONFIRMED-prior (final-audit verification):** the entire Wave-4 BUGS set verified still open and unchanged (DjVu lock race, MOBI INDX loop, cache UAF, CBR volatile, miniexp leak, ExtractCtx, MOBI over-ref + three polish records); the 1.0.0 lane fixed none of them. SUPERSEDED (verified fixed): all 19 Wave-4 DOCS findings and the full Wave-4 GITHUB set (description/topics/homepage, Release, tag). Slop-reader verdict: genuinely human voice; the roadmap bullet-separator em-dash pattern is the one systemic vector.
+*Shipped record: every executable finding landed in v1.0.1 (2026-09-15): the PDF metadata stack clamp, the DjVu lock discipline and miniexp releases, both MOBI INDX guards, the seven-item memory-safety family, the six approved dead-code removals, the docs residue, the 348-violation em-dash sweep, the GitHub/CI hardening (SHA pin, concurrency, schedule probe, verbatim-tag release workflow, no-force-push rulesets), and the robustness and comment-truth batches. The CONFIRMED-prior wave-4 BUGS set it verified was confirmed fixed the same week (issues #3/#4). Full detail: audit-final/Framework/FINAL-REPORT.md and the v1.0.1 patchnotes.*
+
+- [x] **Feature candidates logged (FINAL-REPORT L4)**: slotted 2026-09-15 as Phase 21 above in rank order; the §13 amendments (continue-reading recents and state.json bookmarks are viewer state) granted the same day; the Markdown highlighter decided as a hand-rolled tokenizer, no new dependency; the fw-window split stays tracked on explicit go (rank 21).
 
 ## Post-blitz verification (2026-09-16)
 
-*Findings from the post-blitz verification day (launch every app, exercise every surface against real data; audit-final/POST-BLITZ-VERIFICATION.md). Fixed-and-shipped items land as their own patch release per the repo cadence; the rest are recorded boxes.*
+*The verification day's live walk (audit-final/POST-BLITZ-VERIFICATION.md). The reflow position-restore bug it found shipped in v1.0.2 (2026-09-16, pinned by regress-webview-anchor). The remaining recorded item is open below.*
 
-- [x] **Reflow position restore always restored to the top of the book** *(FIXED, v1.0.2, 2026-09-16: the reporter's anchor pick matched the injected non-rendered `<style id=fw-reading-css>` in head (rect.top 0, wins every pick) and restore prefers the anchor over scroll_y; the pick now requires a rendered box (`r.height > 0`). Live-verified on a real EPUB: scroll into chapter one, close, reopen lands in the chapter. Pinned by tests/stress/regress-webview-anchor.c.)* found by the verification day's live walk: state.json held a deep scroll_y with the poisoned anchor and every reopen opened the cover at 0%.
 - [ ] Diagnostic honesty, polish class: a reflow open of a MISSING file reports "Unsupported file type: .txt" (the extension, from the MuPDF fallback factory) because the reflow refusal's real error (ENOENT) is discarded at the quiet fall-through in `fw_window_open_file`; the dialog misleads for missing-file cases. Recorded 2026-09-16, cosmetic.

@@ -111,7 +111,8 @@ main (int argc, char **argv)
 {
   (void) argc; (void) argv;
   fw_debug_init ();
-  gtk_init ();
+  if (!gtk_init_check ())
+    g_warning ("no display available; running headless");
 
   long rss_cap_mb = DEFAULT_RSS_CAP_MB;
   const char *cap_env = g_getenv ("FW_STRESS_RSS_CAP_MB");

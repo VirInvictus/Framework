@@ -36,7 +36,7 @@
       <li>Drag-and-drop file open</li>
     </ul>
     <p>
-      Framework is a viewer, not an editor — no annotations, no save-as, no
+      Framework is a viewer, not an editor: no annotations, no save-as, no
       library manager. Every action is visible, every keystroke is fast.
     </p>
   </description>
@@ -74,7 +74,7 @@
   <!-- Real captures from the Hyprland session (data/screenshots/, tracked).
        The first entry must carry type="default" and is what software centers
        feature. The raw URLs resolve on the GitHub side as soon as main is
-       pushed; Flathub prefers 16:9 and these are 1500x980 — recrop before
+       pushed; Flathub prefers 16:9 and these are 1500x980, so recrop before
        submission if the reviewer flags it (validation accepts them).
        16:9 target for a future recrop: 1500x844. -->
   <screenshots>
@@ -101,6 +101,11 @@
        per-release detail lives in patchnotes.md. Add an entry in the
        release commit; never list a version that has not shipped. -->
   <releases>
+    <release version="1.0.17" date="2026-12-31">
+      <description>
+        <p>Fixes rotated-view selection, search highlights, links, and crop margins; DjVu multi-word search and link hitboxes; scrubbing-killed thumbnails and comic page-size probes; WebView lifecycle crashes; and several small window and state leaks.</p>
+      </description>
+    </release>
     <release version="1.0.16" date="2026-12-31">
       <description>
         <p>Fixes PDF attachment extraction, restores search in reflow documents and keyboard navigation in the reader, and hardens ebook content handling and the Landlock fallback.</p>
@@ -164,6 +169,21 @@
     <release version="1.0.4" date="2026-12-12">
       <description>
         <p>Fixes crashes and stale callbacks when closing or switching documents, and releases table of contents models when a window closes.</p>
+      </description>
+    </release>
+    <release version="1.0.3" date="2026-11-17">
+      <description>
+        <p>Fixes a crafted MOBI index record that could hang the parser, and adds sponsorship metadata.</p>
+      </description>
+    </release>
+    <release version="1.0.2" date="2026-09-16">
+      <description>
+        <p>Fixes reflow documents reopening at the top of the book regardless of the saved reading position.</p>
+      </description>
+    </release>
+    <release version="1.0.1" date="2026-09-15">
+      <description>
+        <p>Closes the memory-safety findings of the final audit, removes dead code surfaces, bundles MuPDF in the Flatpak, and hardens CI.</p>
       </description>
     </release>
     <release version="1.0.0" date="2026-09-13">

@@ -465,6 +465,11 @@ collect_text_from_sexpr (miniexp_t exp, GString *buf, int depth)
     return;
 
   if (miniexp_stringp (exp)) {
+    /* Separate words the way collect_text_in_rect does: concatenated
+     * words turn every multi-word search query into a substring match
+     * against one glued token and produce false hits across word
+     * boundaries. */
+    if (buf->len > 0) g_string_append_c (buf, ' ');
     g_string_append (buf, miniexp_to_str (exp));
     return;
   }
@@ -704,10 +709,18 @@ djvu_get_links (FwDocument *doc, int page)
     if (coordinate != G_N_ELEMENTS (coords))
       continue;
 
+    /* DjVu annot rects use a bottom-left pixel origin: flip into the
+     * top-left frame the rest of FwDocument speaks (the same flip
+     * djvu_get_text applies to pagetext) before scaling to points.
+     * Without the flip every link hitbox lands mirrored on the
+     * opposite side of the page and clicks never land. */
+    double page_h_pt = info.height * scale;
     double lx0 = coords[0] * scale;
-    double ly0 = coords[1] * scale;
+    double ly0 = (info.height - ((double) coords[1] + coords[3])) * scale;
     double lx1 = ((double) coords[0] + coords[2]) * scale;
-    double ly1 = ((double) coords[1] + coords[3]) * scale;
+    double ly1 = (info.height - (double) coords[1]) * scale;
+    if (ly0 < 0) ly0 = 0;
+    if (ly1 > page_h_pt) ly1 = page_h_pt;
 
     FwLink *link;
     if (url[0] == '#') {

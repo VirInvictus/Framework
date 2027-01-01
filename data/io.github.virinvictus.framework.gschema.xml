@@ -18,7 +18,7 @@
         Controls gtk_scrolled_window_set_kinetic_scrolling on the
         document scrolled window. When true (default), trackpad flicks
         coast and diagonal trackpad gestures pan in both axes
-        simultaneously — the standard GTK behavior. When false, scroll
+        simultaneously (the standard GTK behavior). When false, scroll
         events apply only the user-induced delta with no momentum, and
         diagonal motion is delivered to GTK as paired axis events.
 
@@ -61,7 +61,7 @@
         structured-text page, compute the content bounding box, and
         apply the resulting margin fractions uniformly across the
         document. Pages render without their whitespace margins so the
-        text occupies more of the screen — useful on small laptop
+        text occupies more of the screen, useful on small laptop
         screens with dense technical PDFs. Has no effect on backends
         that don't support stext-based content detection (DjVu, CBR).
         Toggleable from the primary menu or via F6; the setting persists.
@@ -97,12 +97,13 @@
       <default>false</default>
       <summary>Lay out pages side-by-side in pairs</summary>
       <description>
-        When true, render two pages per row (page 0 paired with 1, 2 with
-        3, etc.) with a small gutter between them. Useful for comics with
-        artwork that spans facing pages and for two-up reading of novels.
-        With manga-mode also active, the pair order flips so the
-        odd-numbered page sits on the left and the even-numbered page on
-        the right. Toggleable from the primary menu or via F10.
+        When true, render two pages per row (the cover, page 0, stands
+        alone, then 1 with 2, 3 with 4, etc.) with a small gutter
+        between them. Useful for comics with artwork that spans facing
+        pages and for two-up reading of novels. With manga-mode also
+        active, the pair order flips so the odd-numbered page sits on
+        the right and the even-numbered page on the left. Toggleable
+        from the primary menu or via F10.
       </description>
     </key>
 
@@ -112,8 +113,8 @@
       <default>''</default>
       <summary>Font family used for the body text of reflow documents</summary>
       <description>
-        CSS font-family list for body text in EPUB / FB2 / TXT /
-        MOBI / AZW3 reading. Empty string (the default) lets the
+        CSS font-family list for body text in reflow documents (EPUB,
+        FB2, TXT, Markdown, MOBI / AZW3). Empty string (the default) lets the
         bundled serif chain (Crimson Pro, then generic serif) take
         over. Set to "OpenDyslexic" or another locally-installed family
         to override. Picked from the Reading Settings dialog in the
@@ -157,9 +158,9 @@
 
     <key name="reading-theme" enum="io.github.virinvictus.framework.ReadingTheme">
       <default>'system'</default>
-      <summary>Color theme for EPUB reading (WebKit reflow path)</summary>
+      <summary>Color theme for reflow reading (WebKit path)</summary>
       <description>
-        Reading theme for EPUB documents rendered through WebKitGTK.
+        Reading theme for reflow documents rendered through WebKitGTK.
         'system' follows the desktop light/dark preference (read from the
         settings portal); 'light' is dark text on near-white; 'sepia' is
         warm paper; 'dark' is a Kanagawa Dragon-flavored dark. Sets CSS
@@ -172,8 +173,9 @@
       <default>true</default>
       <summary>Honour publisher stylesheets in reflow documents</summary>
       <description>
-        When true (the default), EPUB documents render with the book's
-        own stylesheets and embedded fonts, served through the internal
+        When true (the default), reflow documents render with the book's
+        own stylesheets and embedded fonts (where the format carries
+        them: EPUB and MOBI/AZW3), served through the internal
         resource scheme. The reading theme, chosen typography, and the
         reading column still take precedence over book-level styling.
         When false, publisher stylesheets are disabled live (no reload)

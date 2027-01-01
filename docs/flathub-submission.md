@@ -1,8 +1,8 @@
 # Flathub Submission Checklist
 
-Updated 2026-12-20. App-specific handoff only: the generic submission
+Updated 2026-12-31. App-specific handoff only: the generic submission
 mechanics (Flathub repo request flow, BuildBot, review criteria) are
-upstream's to explain — start at
+upstream's to explain; start at
 [https://docs.flathub.org/docs/for-app-authors/submission](https://docs.flathub.org/docs/for-app-authors/submission).
 The in-repo manifest (`io.github.virinvictus.framework.yml`) is the
 single source; the Flathub repo (not yet created) will carry its copy.
@@ -10,7 +10,7 @@ single source; the Flathub repo (not yet created) will carry its copy.
 ## Where this stands
 
 - **Validation: done, in-tree.** The manifest parses
-  (`flatpak-builder --show-manifest` emits normalized JSON — this
+  (`flatpak-builder --show-manifest` emits normalized JSON; this
   checks syntax and module structure, it builds nothing);
   `appstreamcli validate --no-net` and `desktop-file-validate` pass;
   the permissions audit (roadmap Phase 15) found finish-args already
@@ -28,7 +28,7 @@ single source; the Flathub repo (not yet created) will carry its copy.
 ## Already in the tree (no action needed at submission time)
 
 - Manifest is `type: git` + `tag:` on the GitHub repo; the tag rides
-  every release commit (each release bumps it — it pins `v1.0.14`
+  every release commit (each release bumps it; it pins `v1.0.17`
   as of this update), with `x-checker-data` on the framework git
   source (`^v[\d.]+$` tag pattern) and the MuPDF archive source
   (html checker against the mupdf.com archive index), so the Flathub
@@ -60,8 +60,9 @@ single source; the Flathub repo (not yet created) will carry its copy.
    copy the manifest into the new Flathub repo as the root manifest
    (Flathub convention: root manifest named after the app ID).
 3. Re-run the local sanity sequence once, against the copy:
-   `flatpak-builder --show-manifest <builddir> io.github.virinvictus.framework.yml`
-   (parse check), then the full build + launch smoke:
+   `flatpak-builder --show-manifest io.github.virinvictus.framework.yml`
+   (parse check; the command takes the manifest only), then the full
+   build + launch smoke:
    `flatpak-builder --user --install --force-clean <builddir> io.github.virinvictus.framework.yml && flatpak run io.github.virinvictus.framework`
    against `org.gnome.Platform//50` / `org.gnome.Sdk//50`.
 4. Open the submission PR in the Flathub repo. The automated bot
