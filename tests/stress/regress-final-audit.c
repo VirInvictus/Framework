@@ -897,6 +897,14 @@ static void test_encrypted_pdf_factory (const char *dir);
 static void
 test_encrypted_pdf_wrap (gconstpointer data)
 {
+  /* qpdf is a test-only tool (builds the encrypted fixture); skip
+   * cleanly where it is not installed. */
+  gchar *path = g_find_program_in_path ("qpdf");
+  if (!path) {
+    g_test_skip ("qpdf not installed: cannot build the encrypted fixture");
+    return;
+  }
+  g_free (path);
   test_encrypted_pdf_factory ((const char *) data);
 }
 
