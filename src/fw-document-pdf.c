@@ -277,8 +277,28 @@ pdf_pick_store_size (const char *path)
 
 /* ── Interface implementation ─────────────────────────────────────── */
 
+static gboolean pdf_open_impl (FwDocument *doc, const char *path,
+                               const char *password, GError **error);
+
 static gboolean
 pdf_open (FwDocument *doc, const char *path, GError **error)
+{
+  return pdf_open_impl (doc, path, NULL, error);
+}
+
+/* Option A (#83): the password exists only on the stack for the length
+ * of the open — it never lands on the instance, in state.json, or in a
+ * FW_DEBUG trace. */
+static gboolean
+pdf_open_with_password (FwDocument *doc, const char *path,
+                        const char *password, GError **error)
+{
+  return pdf_open_impl (doc, path, password, error);
+}
+
+static gboolean
+pdf_open_impl (FwDocument *doc, const char *path,
+               const char *password, GError **error)
 {
   FwDocumentPdf *self = FW_DOCUMENT_PDF (doc);
 
@@ -301,6 +321,30 @@ pdf_open (FwDocument *doc, const char *path, GError **error)
   fz_try (ctx) {
     fz_register_document_handlers (ctx);
     self->doc = fz_open_document (ctx, path);
+    /* Encrypted document: authenticate now or report the typed error
+     * the window prompts on (#83). fz_authenticate_password returns
+     * 0 on failure, nonzero (bitmask) on success; fz_needs_password
+     * is true until a working password authenticates. */
+    if (fz_needs_password (ctx, self->doc)) {
+      if (!password) {
+        fz_drop_document (ctx, self->doc);
+        self->doc = NULL;
+        fz_drop_context (ctx);
+        g_set_error (error, FW_DOCUMENT_ERROR,
+                     FW_DOCUMENT_ERROR_PASSWORD_REQUIRED,
+                     "Document is encrypted: password required");
+        return FALSE;
+      }
+      if (!fz_authenticate_password (ctx, self->doc, password)) {
+        fz_drop_document (ctx, self->doc);
+        self->doc = NULL;
+        fz_drop_context (ctx);
+        g_set_error (error, FW_DOCUMENT_ERROR,
+                     FW_DOCUMENT_ERROR_PASSWORD_REQUIRED,
+                     "Incorrect password");
+        return FALSE;
+      }
+    }
     /* Reflowable formats (EPUB, FB2, MOBI) need a layout pass before page
      * count is meaningful. Fixed-layout formats (PDF, CBZ, XPS) return
      * FALSE and skip the call. 600×900 pt at 11pt is a sensible default
@@ -357,6 +401,17 @@ pdf_open (FwDocument *doc, const char *path, GError **error)
       }
       fz_try (self->render[i].ctx) {
         self->render[i].doc = fz_open_document (self->render[i].ctx, path);
+        /* Encrypted documents: every render instance authenticates with
+         * the same password the main instance accepted (#83). A failure
+         * here would leave a dead instance — drop it like any other
+         * failed instance open. */
+        if (fz_needs_password (self->render[i].ctx, self->render[i].doc)
+            && !fz_authenticate_password (self->render[i].ctx,
+                                          self->render[i].doc, password)) {
+          g_warning ("MuPDF: render instance %d failed to authenticate", i);
+          fz_throw (self->render[i].ctx, FZ_ERROR_GENERIC,
+                    "instance authentication failed");
+        }
         /* Reflowable formats need an identical layout pass per instance,
          * otherwise different render threads see different page bounds. */
         if (fz_is_document_reflowable (self->render[i].ctx,
@@ -1485,6 +1540,7 @@ static void
 fw_document_pdf_iface_init (FwDocumentInterface *iface)
 {
   iface->open            = pdf_open;
+  iface->open_with_password = pdf_open_with_password;
   iface->get_page_count  = pdf_get_page_count;
   iface->get_page_size   = pdf_get_page_size;
   iface->render_page     = pdf_render_page;

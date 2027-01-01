@@ -76,6 +76,9 @@ struct _FwWindow {
   FwWebView            *webview;
   GtkScrolledWindow    *sidebar_scroll; /* host for the active sidebar widget */
   GtkLabel             *reflow_page_label;  /* reading % (reflow, Phase 20) */
+  char                 *doc_password;       /* session-only unlock for the
+                                             * current document (#83); never
+                                             * persisted, cleared on close */
   FwSearch             *search;
   GtkSearchBar         *search_bar;
   GtkSearchEntry       *search_entry;
@@ -632,6 +635,106 @@ on_sidebar_dismiss_requested (GtkWidget *sidebar G_GNUC_UNUSED,
 {
   FwWindow *self = FW_WINDOW (user_data);
   gtk_revealer_set_reveal_child (self->sidebar_revealer, FALSE);
+}
+
+/* Password-dialog plumbing (#83): static callbacks capturing into the
+ * prompt's locals (C17 — no lambdas). */
+static void
+password_dialog_unlock_clicked (GtkButton *button G_GNUC_UNUSED,
+                                gpointer user_data)
+{
+  *(int *) user_data = 1;
+}
+
+static void
+password_dialog_cancel_clicked (GtkButton *button G_GNUC_UNUSED,
+                                gpointer user_data)
+{
+  *(int *) user_data = -1;
+}
+
+typedef struct {
+  char     **out;   /* captured entry text (owned by the prompt caller) */
+  GtkEntry  *entry; /* the password entry to capture from */
+} PasswordCapture;
+
+static void
+password_dialog_capture_text (GtkWindow *window G_GNUC_UNUSED,
+                              gpointer user_data)
+{
+  PasswordCapture *cap = user_data;
+  g_free (*cap->out);
+  *cap->out = g_strdup (gtk_editable_get_text (GTK_EDITABLE (cap->entry)));
+}
+
+/* Session-only password prompt for encrypted documents (#83, Option
+ * A): an owned fw_dialog_new dialog + GtkPasswordEntry. Returns the
+ * entered password (caller frees) or NULL on cancel. `again` seeds a
+ * retry note from a previous wrong password. The password never
+ * touches disk, state.json, or a FW_DEBUG trace. */
+static char *
+prompt_document_password (FwWindow *self, gboolean again)
+{
+  GtkBox *page = NULL;
+  GtkWindow *dlg = fw_dialog_new (GTK_WINDOW (self),
+                                  again ? "Wrong Password"
+                                        : "Password Required",
+                                  420, -1, &page);
+  GtkWidget *intro = gtk_label_new (
+    "This document is encrypted. Enter its password to open it.");
+  gtk_widget_set_halign (intro, GTK_ALIGN_START);
+  gtk_widget_set_margin_bottom (intro, 8);
+  gtk_box_append (page, intro);
+  if (again) {
+    GtkWidget *warn = gtk_label_new (
+      "The password did not unlock the document. Try again.");
+    gtk_widget_add_css_class (warn, "dim-label");
+    gtk_widget_set_halign (warn, GTK_ALIGN_START);
+    gtk_widget_set_margin_bottom (warn, 8);
+    gtk_box_append (page, warn);
+  }
+
+  GtkWidget *entry = gtk_password_entry_new ();
+  gtk_editable_set_enable_undo (GTK_EDITABLE (entry), FALSE);
+  gtk_entry_set_activates_default (GTK_ENTRY (entry), TRUE);
+  gtk_widget_set_size_request (entry, 300, -1);
+  gtk_box_append (page, entry);
+
+  GtkWidget *cancel = gtk_button_new_with_label ("Cancel");
+  GtkWidget *unlock = gtk_button_new_with_label ("Unlock");
+  gtk_widget_add_css_class (unlock, "suggested-action");
+
+  GtkWidget *btn_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign (btn_box, GTK_ALIGN_END);
+  gtk_widget_set_margin_top (btn_box, 12);
+  gtk_box_append (GTK_BOX (btn_box), cancel);
+  gtk_box_append (GTK_BOX (btn_box), unlock);
+  gtk_box_append (page, btn_box);
+
+  /* The dialog closes on either button; a main loop parks here until
+     then. The response code and the entry text are captured by the
+     handlers before destruction. */
+  int response = 0;   /* 1 = unlock, 0/-1 = cancel */
+  char *result = NULL;
+  PasswordCapture cap = { .out = &result, .entry = GTK_ENTRY (entry) };
+  GMainLoop *loop = g_main_loop_new (NULL, FALSE);
+  g_signal_connect_swapped (dlg, "destroy",
+                            G_CALLBACK (g_main_loop_quit), loop);
+  g_signal_connect (unlock, "clicked",
+                    G_CALLBACK (password_dialog_unlock_clicked), &response);
+  g_signal_connect (cancel, "clicked",
+                    G_CALLBACK (password_dialog_cancel_clicked), &response);
+  g_signal_connect (dlg, "destroy",
+                    G_CALLBACK (password_dialog_capture_text), &cap);
+  gtk_window_set_modal (dlg, TRUE);
+  gtk_window_present (dlg);
+  g_main_loop_run (loop);
+  g_main_loop_unref (loop);
+  if (response != 1) {
+    g_free (result);
+    return NULL;
+  }
+  return result;
 }
 
 /* Document-only header controls follow the pipeline state (#77): an
@@ -2814,7 +2917,9 @@ fw_window_close_active_document (FwWindow *self)
   fw_search_set_document (self->search, NULL);
   /* Drop the reflow document and clear the WebView's search state
    * BEFORE the label update: the label reads the live hit count, so a
-   * stale reflow count must be gone by the time it runs. */
+   * stale reflow count must be gone by the time it runs. The session
+   * password dies with its document (#83). */
+  g_clear_pointer (&self->doc_password, g_free);
   g_clear_object (&self->reflow_doc);
   if (self->webview)
     fw_webview_clear_search (self->webview);
@@ -3085,9 +3190,36 @@ fw_window_open_file (FwWindow *self, const char *path)
     }
   }
 
-  /* Open new document (fixed-layout backend) */
+  /* Open new document (fixed-layout backend). An encrypted document
+   * prompts for a session-only password and retries (#83): the wrong
+   * password re-prompts, cancel falls through to the empty state.
+   * Auto-reload reuses the stored password for the same path without
+   * prompting; a password change falls back into the prompt. */
   g_autoptr (GError) error = NULL;
-  self->document = fw_document_new_for_path (path, &error);
+  const char *try_pw = (self->doc_password &&
+                        g_strcmp0 (self->doc_password, "") != 0)
+    ? self->doc_password : NULL;
+  self->document = try_pw
+    ? fw_document_new_for_path_with_password (path, try_pw, &error)
+    : fw_document_new_for_path (path, &error);
+  while (!self->document &&
+         error && error->domain == FW_DOCUMENT_ERROR &&
+         error->code == FW_DOCUMENT_ERROR_PASSWORD_REQUIRED) {
+    g_clear_error (&error);
+    g_clear_pointer (&self->doc_password, g_free);
+    char *entered = prompt_document_password (self, try_pw != NULL);
+    try_pw = entered;
+    if (!entered)
+      break;   /* user cancelled: fall to the empty state below */
+    self->document =
+      fw_document_new_for_path_with_password (path, entered, &error);
+    g_free (entered);
+  }
+  if (self->document && try_pw) {
+    /* Session-only reuse for this window's current document. */
+    g_clear_pointer (&self->doc_password, g_free);
+    self->doc_password = g_strdup (try_pw);
+  }
 
   if (!self->document) {
     /* close_active_document already detached the old document, so the
