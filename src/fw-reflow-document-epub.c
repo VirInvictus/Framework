@@ -35,7 +35,6 @@ struct _FwReflowDocumentEpub {
   GListStore   *toc;        /* GListStore<FwReflowTocItem> */
   GHashTable   *metadata;   /* gchar* → gchar* */
   GHashTable   *zip;        /* gchar* (zip-path) → GBytes (owned) */
-  char         *path;
   char         *opf_dir;    /* directory portion of OPF path within ZIP */
   gboolean      drm;        /* encrypted EPUB — produce_html emits a notice */
   GHashTable   *obfuscated; /* gchar* zip-path → gchar* algorithm URI (fonts
@@ -197,13 +196,15 @@ resolve_zip_path (const char *base_dir, const char *ref)
   g_autofree char *decoded = g_uri_unescape_string (clean_ref, NULL);
   const char *path_ref = decoded ? decoded : clean_ref;
 
-  /* Absolute reference (starts with /) — drop the leading slash. */
-  if (path_ref[0] == '/')
-    return g_strdup (path_ref + 1);
-
+  /* Absolute reference (starts with /): drop the leading slash by
+   * joining against an empty base so the `.` / `..` normalization
+   * below still runs (an early `return g_strdup (path_ref + 1)` used
+   * to let "/a/../b" through unnormalized, #75). */
   g_autofree char *combined =
-    base_dir && *base_dir ? g_strconcat (base_dir, path_ref, NULL)
-                          : g_strdup (path_ref);
+    (path_ref[0] == '/')
+      ? g_strdup (path_ref + 1)
+      : (base_dir && *base_dir ? g_strconcat (base_dir, path_ref, NULL)
+                               : g_strdup (path_ref));
 
   /* Normalize: split on '/', resolve . and .., rejoin. */
   GPtrArray *parts = g_ptr_array_new ();
@@ -348,13 +349,21 @@ ident_looks_like_uuid (const char *text)
 
 static void
 opf_start (GMarkupParseContext *ctx G_GNUC_UNUSED,
-           const gchar         *name,
+           const gchar         *name_in,
            const gchar        **attr_names,
            const gchar        **attr_values,
            gpointer             user_data,
            GError             **error G_GNUC_UNUSED)
 {
   OpfCtx *oc = user_data;
+
+  /* Namespace-prefixed OPF tags (`<opf:package>`) are valid EPUB and
+     GMarkup delivers the prefixed name verbatim: strip the prefix so
+     every comparison below sees the local name (#78). */
+  const char *name = name_in;
+  const char *colon = strchr (name, ':');
+  if (colon)
+    name = colon + 1;
 
   if (g_str_equal (name, "metadata")) { oc->in_metadata = TRUE; return; }
 
@@ -367,8 +376,12 @@ opf_start (GMarkupParseContext *ctx G_GNUC_UNUSED,
 
   if (g_str_equal (name, "spine")) {
     for (int i = 0; attr_names[i]; i++)
-      if (g_str_equal (attr_names[i], "toc"))
+      if (g_str_equal (attr_names[i], "toc")) {
+        /* A duplicate <spine> overwrote the id without freeing the
+           first copy (#75). */
+        g_free (oc->toc_id);
         oc->toc_id = g_strdup (attr_values[i]);
+      }
     return;
   }
 
@@ -395,12 +408,12 @@ opf_start (GMarkupParseContext *ctx G_GNUC_UNUSED,
       /* EPUB 3: an item with properties containing "nav" is the
        * navigation document. There can be only one per spec. */
       if (props && !oc->nav_id) {
-        if (g_strstr_len (props, -1, "nav"))
+        if (fw_reflow_props_has_token (props, "nav"))
           oc->nav_id = g_strdup (id);
       }
       /* EPUB 3: cover-image property on manifest item. */
       if (props && !oc->cover_id) {
-        if (g_strstr_len (props, -1, "cover-image"))
+        if (fw_reflow_props_has_token (props, "cover-image"))
           oc->cover_id = g_strdup (id);
       }
     }
@@ -452,11 +465,17 @@ opf_start (GMarkupParseContext *ctx G_GNUC_UNUSED,
 
 static void
 opf_end (GMarkupParseContext *ctx G_GNUC_UNUSED,
-         const gchar         *name,
+         const gchar         *name_in,
          gpointer             user_data,
          GError             **error G_GNUC_UNUSED)
 {
   OpfCtx *oc = user_data;
+
+  /* Namespace-prefix strip, matching opf_start (#78). */
+  const char *name = name_in;
+  const char *end_colon = strchr (name, ':');
+  if (end_colon)
+    name = end_colon + 1;
 
   if (g_str_equal (name, "metadata")) { oc->in_metadata = FALSE; return; }
 
@@ -685,37 +704,6 @@ nav_node_is_toc_nav (xmlNode *n)
   return v2 && g_strstr_len (v2, -1, "toc") != NULL;
 }
 
-static char *
-xml_node_text_recursive (xmlNode *n)
-{
-  GString *out = g_string_new (NULL);
-  for (xmlNode *c = n; c; c = c->next) {
-    if (c->type == XML_TEXT_NODE && c->content) {
-      g_string_append (out, (const char *)c->content);
-    } else if (c->type == XML_ELEMENT_NODE) {
-      g_autofree char *inner = xml_node_text_recursive (c->children);
-      if (inner) g_string_append (out, inner);
-    }
-  }
-  /* Squash internal whitespace to single space. */
-  GString *sq = g_string_new (NULL);
-  gboolean prev_ws = TRUE;
-  for (gsize i = 0; i < out->len; i++) {
-    char ch = out->str[i];
-    if (g_ascii_isspace (ch)) {
-      if (!prev_ws) g_string_append_c (sq, ' ');
-      prev_ws = TRUE;
-    } else {
-      g_string_append_c (sq, ch);
-      prev_ws = FALSE;
-    }
-  }
-  while (sq->len > 0 && g_ascii_isspace (sq->str[sq->len - 1]))
-    g_string_truncate (sq, sq->len - 1);
-  g_string_free (out, TRUE);
-  return g_string_free (sq, FALSE);
-}
-
 static void
 nav_walk_toc_a_links (FwReflowDocumentEpub *self, xmlNode *node,
                       const char *nav_dir)
@@ -733,7 +721,7 @@ nav_walk_toc_a_links (FwReflowDocumentEpub *self, xmlNode *node,
           ? g_strconcat (resolved, frag, NULL)
           : g_strdup (resolved);
 
-        g_autofree char *label = xml_node_text_recursive (n->children);
+        g_autofree char *label = fw_reflow_xml_collect_text (n->children);
         if (label && *label && anchor && *anchor) {
           FwReflowTocItem *item = fw_reflow_toc_item_new (label, anchor);
           g_list_store_append (self->toc, item);
@@ -1047,7 +1035,6 @@ epub_open (FwReflowDocument *doc, const char *path, GError **error)
     g_hash_table_insert (self->metadata, g_strdup ("format"),
                          g_strdup ("EPUB (encrypted)"));
     self->drm = TRUE;   /* produce_html emits the notice */
-    self->path = g_strdup (path);
     return TRUE;
   }
 
@@ -1185,8 +1172,6 @@ epub_open (FwReflowDocument *doc, const char *path, GError **error)
   g_hash_table_insert (self->metadata, g_strdup ("format"),
                        g_strdup ("EPUB"));
 
-  self->path = g_strdup (path);
-
   g_hash_table_destroy (oc.manifest_href);
   g_hash_table_destroy (oc.manifest_type);
   g_ptr_array_free (oc.spine, TRUE);
@@ -1253,12 +1238,24 @@ static char *
 epub_img_resolver (xmlNodePtr img, gpointer user_data)
 {
   EpubImgCtx *c = user_data;
-  xmlChar *src = xmlGetProp (img, BAD_CAST "src");
-  if (!src) return NULL;
+  /* <img src="…"> in HTML chapters; SVG wraps covers and illustrations
+     in <svg><image href="…"> / <image xlink:href="…"> (#78): read
+     whichever URL attribute the element carries. The HTML parser keeps
+     an undeclared prefix in the literal attribute name, so try
+     "xlink:href" too. */
+  g_autofree char *src = fw_reflow_xml_get_attr_ci (img, "src");
+  if (!src || !*src) {
+    g_clear_pointer (&src, g_free);
+    src = fw_reflow_xml_get_attr_ci (img, "href");
+  }
+  if (!src || !*src) {
+    g_clear_pointer (&src, g_free);
+    src = fw_reflow_xml_get_attr_ci (img, "xlink:href");
+  }
+  if (!src || !*src) return NULL;
   g_autofree char *chapter_dir = dirname_zip (c->chapter_path);
   g_autofree char *resolved =
-    resolve_zip_path (chapter_dir, (const char *) src);
-  xmlFree (src);
+    resolve_zip_path (chapter_dir, src);
   if (!resolved || !*resolved) return NULL;
   const char *image_id = g_hash_table_lookup (c->zip_to_image_id, resolved);
   return image_id ? g_strdup (image_id) : NULL;
@@ -1372,7 +1369,7 @@ epub_collect_css (xmlNodePtr node, EpubCssCtx *cc)
       xmlChar *rel  = xmlGetProp (n, BAD_CAST "rel");
       xmlChar *href = xmlGetProp (n, BAD_CAST "href");
       if (rel && href && *href &&
-          g_ascii_strcasecmp ((const char *) rel, "stylesheet") == 0) {
+          fw_reflow_props_has_token ((const char *) rel, "stylesheet")) {
         /* resolve_zip_path decodes; no second unescape here (#40). */
         char *resolved = resolve_zip_path (cc->chapter_dir,
                                            (const char *) href);
@@ -1418,15 +1415,15 @@ epub_produce_html (FwReflowDocument  *doc,
   /* Encrypted EPUB: render a plain explanation rather than failing the
    * open (which would fall through to MuPDF and show garbage). */
   if (self->drm) {
-    GString *m = g_string_new ("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\">"
-                               "<title>DRM-protected EPUB</title><style>");
-    g_string_append (m, fw_reflow_reading_css ());
-    g_string_append (m, "</style></head><body><section data-spine=\"0\">"
+    GString *m = g_string_new (NULL);
+    fw_reflow_html_open_shell (m, NULL, "DRM-protected EPUB", NULL);
+    g_string_append (m, "<section data-spine=\"0\">"
                         "<h1>This book is DRM-protected.</h1>"
                         "<p>Framework does not support DRM-encrypted EPUBs. "
                         "Convert via Calibre's DeDRM plugin, or open with a "
                         "DRM-aware reader.</p>"
-                        "</section></body></html>");
+                        "</section>");
+    fw_reflow_html_close_shell (m);
     if (out_images) *out_images = NULL;
     *out_html = g_string_free (m, FALSE);
     return TRUE;
@@ -1474,10 +1471,9 @@ epub_produce_html (FwReflowDocument  *doc,
 
   /* For each spine entry, parse with libxml2's HTML parser, walk to
    * <body>, rewrite img srcs, strip scripts/stylesheet links, dump
-   * the children into a <section> wrapper.  htmlNodeDump on each
-   * child avoids the wrapper-document boilerplate that
-   * htmlDocDumpMemory would emit. */
-  xmlBufferPtr buf = xmlBufferCreate ();
+   * the children into a <section> wrapper (the shared dump loop;
+   * htmlNodeDump on each child avoids the wrapper-document
+   * boilerplate that htmlDocDumpMemory would emit). */
   for (guint i = 0; i < self->spine_paths->len; i++) {
     const char *zip_path = self->spine_paths->pdata[i];
     GBytes *bytes = g_hash_table_lookup (self->zip, zip_path);
@@ -1520,25 +1516,17 @@ epub_produce_html (FwReflowDocument  *doc,
       epub_rewrite_tree (body->children, &lctx);
 
       g_string_append_printf (sections, "<section data-spine=\"%u\" id=\"spine-%u\">", i, i);
-      for (xmlNodePtr c = body->children; c; c = c->next) {
-        xmlBufferEmpty (buf);
-        htmlNodeDump (buf, d, c);
-        const xmlChar *dumped = xmlBufferContent (buf);
-        if (dumped)
-          g_string_append (sections, (const char *) dumped);
-      }
+      fw_reflow_html_dump_children (d, body, sections);
       g_string_append (sections, "</section>");
     }
     xmlFreeDoc (d);
   }
-  xmlBufferFree (buf);
 
   /* Assemble the shell now that the stylesheet set is known.  Publisher
    * sheets and inline blocks come first, the reading stylesheet last —
    * its sovereignty rules (!important body/theme) must win the cascade.
    * Publisher elements carry class="fw-pub" / are plain <link>s so
    * fw_webview_set_publisher_styles can flip their .disabled live. */
-  GString *out = g_string_new (NULL);
   const char *title = self->metadata
                         ? g_hash_table_lookup (self->metadata, "title")
                         : NULL;
@@ -1546,36 +1534,28 @@ epub_produce_html (FwReflowDocument  *doc,
                         ? g_hash_table_lookup (self->metadata, "lang")
                         : NULL;
 
-  g_string_append (out, "<!DOCTYPE html>\n<html");
-  if (lang && *lang) {
-    /* Untrusted document data interpolated into an attribute: escape it
-     * (the FB2 backend does the same), or `en"><script>…` in
-     * dc:language breaks out of the <html> tag. */
-    g_autofree char *esc = g_markup_escape_text (lang, -1);
-    g_string_append_printf (out, " lang=\"%s\"", esc);
-  }
-  g_string_append (out, "><head><meta charset=\"utf-8\">");
-  if (title && *title) {
-    g_autofree char *esc = g_markup_escape_text (title, -1);
-    g_string_append_printf (out, "<title>%s</title>", esc);
-  }
+  /* Publisher markup (stylesheet links + inline blocks) is the shell's
+   * extra head content: the shared opener emits it before the reading
+   * stylesheet, keeping the publisher → reading cascade in one place. */
+  GString *extra_head = g_string_new (NULL);
   for (guint i = 0; i < css.sheet_paths->len; i++) {
     const char *path = css.sheet_paths->pdata[i];
     if (!g_hash_table_contains (self->zip, path))
       continue;
     g_autofree char *esc = g_uri_escape_string (path, "/", TRUE);
-    g_string_append_printf (out,
+    g_string_append_printf (extra_head,
       "<link rel=\"stylesheet\" href=\"framework-img://%s/res/%s\">",
       doc_id, esc);
   }
   if (css.style_blocks->len > 0)
-    g_string_append_printf (out, "<style class=\"fw-pub\">%s</style>",
+    g_string_append_printf (extra_head, "<style class=\"fw-pub\">%s</style>",
                             css.style_blocks->str);
-  g_string_append (out, "<style id=\"fw-reading-css\">");
-  g_string_append (out, fw_reflow_reading_css ());
-  g_string_append (out, "</style></head><body>");
+
+  GString *out = g_string_new (NULL);
+  fw_reflow_html_open_shell (out, lang, title, extra_head->str);
   g_string_append_len (out, sections->str, (gssize) sections->len);
-  g_string_append (out, "</body></html>");
+  fw_reflow_html_close_shell (out);
+  g_string_free (extra_head, TRUE);
 
   g_string_free (sections, TRUE);
   g_ptr_array_free (css.sheet_paths, TRUE);
@@ -1610,7 +1590,6 @@ fw_reflow_document_epub_finalize (GObject *object)
   g_clear_pointer (&self->metadata, g_hash_table_unref);
   g_clear_pointer (&self->zip,        g_hash_table_unref);
   g_clear_pointer (&self->obfuscated, g_hash_table_unref);
-  g_clear_pointer (&self->path,     g_free);
   g_clear_pointer (&self->opf_dir,  g_free);
   g_clear_pointer (&self->spine_paths,     g_ptr_array_unref);
   g_clear_pointer (&self->spine_index,     g_hash_table_unref);

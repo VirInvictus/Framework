@@ -54,7 +54,6 @@ G_DEFINE_FINAL_TYPE (FwSearch, fw_search, G_TYPE_OBJECT)
 typedef struct {
   FwSearch    *search;          /* strong ref while in flight */
   guint        generation;      /* must match self->generation to be applied */
-  int          page;            /* page these hits came from */
   GArray      *page_hits;       /* may be NULL or empty */
   gboolean     finished;        /* TRUE → "all pages scanned" message */
 } HitMessage;
@@ -107,12 +106,11 @@ hit_message_apply (gpointer data)
 }
 
 static void
-post_hits (FwSearch *self, guint generation, int page, GArray *page_hits)
+post_hits (FwSearch *self, guint generation, GArray *page_hits)
 {
   HitMessage *msg = g_new0 (HitMessage, 1);
   msg->search     = g_object_ref (self);
   msg->generation = generation;
-  msg->page       = page;
   msg->page_hits  = page_hits;       /* may be NULL */
   msg->finished   = FALSE;
   g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
@@ -125,7 +123,6 @@ post_finished (FwSearch *self, guint generation)
   HitMessage *msg = g_new0 (HitMessage, 1);
   msg->search     = g_object_ref (self);
   msg->generation = generation;
-  msg->page       = -1;
   msg->page_hits  = NULL;
   msg->finished   = TRUE;
   g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
@@ -177,7 +174,7 @@ search_worker (gpointer data)
     /* Even an empty hits array is meaningful as a progress beat — but we
      * only post when there's something, to keep the idle queue light. */
     if (hits && hits->len > 0)
-      post_hits (self, ctx->generation, page, hits);
+      post_hits (self, ctx->generation, hits);
     else if (hits)
       g_array_unref (hits);
   }

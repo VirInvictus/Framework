@@ -37,7 +37,6 @@ struct _FwReflowDocumentFb2 {
   /* Parsed FB2 tree, retained for produce_html (the WebView path
    * transforms FB2 XML to HTML); freed in finalize. */
   xmlDocPtr     xdoc;
-  char         *path;
 };
 
 static void fw_reflow_document_fb2_iface_init (FwReflowDocumentInterface *iface);
@@ -258,20 +257,35 @@ fb2_read_source (const char *path, char **out, gsize *out_len, GError **error)
   while (archive_read_next_header (a, &entry) == ARCHIVE_OK) {
     if (archive_entry_filetype (entry) != AE_IFREG) { archive_read_data_skip (a); continue; }
     const char *name = archive_entry_pathname (entry);
-    la_int64_t size = archive_entry_size (entry);
-    if (size <= 0) { archive_read_data_skip (a); continue; }
-    /* Per-entry cap (256 MB, the CBR backend's bound): claimed sizes
-     * come straight from the file and a crafted huge claim used to go
-     * straight to g_malloc. */
-    if (size > (la_int64_t) 256 * 1024 * 1024) { archive_read_data_skip (a); continue; }
     gboolean is_fb2 = name && fb2_has_suffix_ci (name, ".fb2");
     /* Keep the first .fb2; otherwise the first regular file as fallback. */
     if (best_is_fb2 || (best && !is_fb2)) { archive_read_data_skip (a); continue; }
-    char *buf = g_malloc (size);
-    if (archive_read_data (a, buf, size) != size) { g_free (buf); continue; }
+    /* Streamed read in chunks, capped at 256 MB (the CBR/EPUB bound)
+     * on the bytes actually delivered (#75): the header's declared
+     * size is untrusted — streaming-written ZIPs store 0 there (the
+     * old `size <= 0` skip rejected such valid entries outright) and
+     * a crafted huge claim used to go straight to g_malloc. */
+    GByteArray *buf = g_byte_array_new ();
+    gchar chunk[65536];
+    la_ssize_t got;
+    gboolean oversize = FALSE, truncated = FALSE;
+    while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
+      if ((gint64) buf->len + got > (gint64) 256 * 1024 * 1024) {
+        oversize = TRUE;
+        break;
+      }
+      g_byte_array_append (buf, (const guint8 *) chunk, (guint) got);
+    }
+    if (got < 0)
+      truncated = TRUE;
+    if (oversize || truncated || buf->len == 0) {
+      g_byte_array_unref (buf);
+      archive_read_data_skip (a);
+      continue;
+    }
     g_free (best);
-    best = buf;
-    best_len = size;
+    best_len = buf->len;
+    best = (char *) g_byte_array_free (buf, FALSE);
     best_is_fb2 = is_fb2;
     if (is_fb2) break;
   }
@@ -338,8 +352,6 @@ fb2_open (FwReflowDocument *doc, const char *path, GError **error)
   }
   g_hash_table_insert (self->metadata, g_strdup ("format"),
                        g_strdup ("FictionBook 2"));
-
-  self->path = g_strdup (path);
   return TRUE;
 }
 
@@ -475,7 +487,13 @@ fb2_emit_node (GString *out, xmlNode *n, Fb2HtmlCtx *ctx, int depth)
     g_autofree char *href = fb2_get_href (n);
     const char *id = href ? (href[0] == '#' ? href + 1 : href) : NULL;
     if (id && ctx->image_bytes && g_hash_table_contains (ctx->image_bytes, id)) {
-      g_autofree char *e = g_markup_escape_text (id, -1);
+      /* URI-escape the id (matching the EPUB cover emit and the
+         registry's unescape on lookup): markup-escaping alone leaves
+         `#` / `?` / `%` / spaces in the URI, which truncate or
+         re-interpret the path before the scheme handler sees the
+         whole id (#75). URI-escaping also leaves nothing for a
+         markup pass to worry about in the attribute. */
+      g_autofree char *e = g_uri_escape_string (id, NULL, FALSE);
       g_string_append_printf (out, "<img src=\"framework-img://%s/%s\">",
                               ctx->doc_id, e);
     }
@@ -532,19 +550,46 @@ fb2_produce_html (FwReflowDocument *doc, const char *doc_id,
   const char *title = g_hash_table_lookup (self->metadata, "title");
   const char *lang  = g_hash_table_lookup (self->metadata, "lang");
 
-  GString *out = g_string_new ("<!DOCTYPE html>\n<html");
-  if (lang && *lang) {
-    g_autofree char *e = g_markup_escape_text (lang, -1);
-    g_string_append_printf (out, " lang=\"%s\"", e);
+  GString *out = g_string_new (NULL);
+  fw_reflow_html_open_shell (out, lang, title, NULL);
+
+  /* EPUB/MOBI parity: a <description><title-info><coverpage> image
+     leads the book (#78). Same URI-escaping as every other
+     framework-img path, and only when the pre-pass decoded those
+     bytes. */
+  for (xmlNode *d = root->children; d; d = d->next) {
+    if (d->type != XML_ELEMENT_NODE ||
+        g_ascii_strcasecmp ((const char *) d->name, "description") != 0)
+      continue;
+    for (xmlNode *ti = d->children; ti; ti = ti->next) {
+      if (ti->type != XML_ELEMENT_NODE ||
+          g_ascii_strcasecmp ((const char *) ti->name, "title-info") != 0)
+        continue;
+      for (xmlNode *cp = ti->children; cp; cp = cp->next) {
+        if (cp->type != XML_ELEMENT_NODE ||
+            g_ascii_strcasecmp ((const char *) cp->name, "coverpage") != 0)
+          continue;
+        for (xmlNode *im = cp->children; im; im = im->next) {
+          if (im->type != XML_ELEMENT_NODE ||
+              g_ascii_strcasecmp ((const char *) im->name, "image") != 0)
+            continue;
+          g_autofree char *href = fb2_get_href (im);
+          const char *id = href ? (href[0] == '#' ? href + 1 : href) : NULL;
+          if (id && self->image_bytes &&
+              g_hash_table_contains (self->image_bytes, id)) {
+            g_autofree char *esc = g_uri_escape_string (id, NULL, FALSE);
+            g_string_append_printf (out,
+              "<section class=\"cover\" id=\"cover\">"
+                "<img src=\"framework-img://%s/%s\" alt=\"Cover\">"
+              "</section>",
+              doc_id, esc);
+            goto cover_done;
+          }
+        }
+      }
+    }
   }
-  g_string_append (out, "><head><meta charset=\"utf-8\">");
-  if (title && *title) {
-    g_autofree char *e = g_markup_escape_text (title, -1);
-    g_string_append_printf (out, "<title>%s</title>", e);
-  }
-  g_string_append (out, "<style>");
-  g_string_append (out, fw_reflow_reading_css ());
-  g_string_append (out, "</style></head><body>");
+cover_done:
 
   Fb2HtmlCtx ctx = { .doc_id = doc_id, .image_bytes = self->image_bytes };
   /* FB2 may carry several <body> elements (main text + footnote bodies);
@@ -557,7 +602,7 @@ fb2_produce_html (FwReflowDocument *doc, const char *doc_id,
       g_string_append (out, "</section>");
     }
   }
-  g_string_append (out, "</body></html>");
+  fw_reflow_html_close_shell (out);
 
   if (out_images)
     *out_images = self->image_bytes ? g_hash_table_ref (self->image_bytes) : NULL;
@@ -584,7 +629,6 @@ fw_reflow_document_fb2_finalize (GObject *object)
   g_clear_pointer (&self->metadata, g_hash_table_unref);
   g_clear_pointer (&self->image_bytes, g_hash_table_unref);
   g_clear_pointer (&self->xdoc,     xmlFreeDoc);
-  g_clear_pointer (&self->path,     g_free);
   G_OBJECT_CLASS (fw_reflow_document_fb2_parent_class)->finalize (object);
 }
 

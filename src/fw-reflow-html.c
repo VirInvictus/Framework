@@ -5,6 +5,8 @@
 
 #include "fw-reflow-html.h"
 
+#include <libxml/HTMLtree.h>
+
 /* The :root custom properties are the typography/theme knobs. These
  * defaults (serif body, light theme) render a sane book on first paint;
  * the window overrides them live from GSettings via
@@ -65,6 +67,93 @@ const char *
 fw_reflow_reading_css (void)
 {
   return READING_CSS;
+}
+
+void
+fw_reflow_html_open_shell (GString *out, const char *lang,
+                           const char *title, const char *extra_head)
+{
+  g_string_append (out, "<!DOCTYPE html>\n<html");
+  if (lang && *lang) {
+    /* Untrusted document data interpolated into an attribute: escape
+     * it, or `en"><script>…` in a dc:language breaks out of <html>. */
+    g_autofree char *esc = g_markup_escape_text (lang, -1);
+    g_string_append_printf (out, " lang=\"%s\"", esc);
+  }
+  g_string_append (out, "><head><meta charset=\"utf-8\">");
+  if (title && *title) {
+    g_autofree char *e = g_markup_escape_text (title, -1);
+    g_string_append_printf (out, "<title>%s</title>", e);
+  }
+  /* Publisher markup first, reading stylesheet last: the cascade is
+   * the point of the shell (the reading rules carry the !important
+   * sovereignty block and must always win). */
+  if (extra_head && *extra_head)
+    g_string_append (out, extra_head);
+  /* The id is load-bearing (#68): the publisher-styles toggle keeps
+   * only id="fw-reading-css" alive, so a bare <style> would strip all
+   * reading typography and theming the moment a user disables
+   * publisher styles. */
+  g_string_append (out, "<style id=\"fw-reading-css\">");
+  g_string_append (out, fw_reflow_reading_css ());
+  g_string_append (out, "</style></head><body>");
+}
+
+void
+fw_reflow_html_close_shell (GString *out)
+{
+  g_string_append (out, "</body></html>");
+}
+
+void
+fw_reflow_html_dump_children (xmlDocPtr doc, xmlNodePtr parent, GString *out)
+{
+  xmlBufferPtr buf = xmlBufferCreate ();
+  for (xmlNodePtr c = parent->children; c; c = c->next) {
+    xmlBufferEmpty (buf);
+    htmlNodeDump (buf, doc, c);
+    g_string_append (out, (const char *) xmlBufferContent (buf));
+  }
+  xmlBufferFree (buf);
+}
+
+/* Depth-first text append shared by fw_reflow_xml_collect_text. */
+static void
+xml_node_collect_text_into (GString *out, xmlNodePtr n)
+{
+  for (xmlNodePtr c = n; c; c = c->next) {
+    if (c->type == XML_TEXT_NODE && c->content)
+      g_string_append (out, (const char *) c->content);
+    else if (c->type == XML_ELEMENT_NODE)
+      xml_node_collect_text_into (out, c->children);
+  }
+}
+
+char *
+fw_reflow_xml_collect_text (xmlNodePtr node)
+{
+  /* Recursive append, then squash whitespace runs to single spaces and
+   * trim (shared EPUB nav / MOBI TOC label shape). */
+  GString *raw = g_string_new (NULL);
+  xml_node_collect_text_into (raw, node);
+  GString *sq = g_string_new (NULL);
+  gboolean prev_ws = TRUE;
+  for (gsize i = 0; i < raw->len; i++) {
+    char ch = raw->str[i];
+    if (g_ascii_isspace (ch)) {
+      if (!prev_ws) g_string_append_c (sq, ' ');
+      prev_ws = TRUE;
+    } else {
+      g_string_append_c (sq, ch);
+      prev_ws = FALSE;
+    }
+  }
+  g_string_free (raw, TRUE);
+  /* Trim the trailing single space the squash leaves (and any leading
+   * one is already impossible: prev_ws starts TRUE). */
+  while (sq->len > 0 && sq->str[sq->len - 1] == ' ')
+    g_string_truncate (sq, sq->len - 1);
+  return g_string_free (sq, FALSE);
 }
 
 xmlNodePtr
@@ -156,6 +245,19 @@ fw_reflow_xml_get_attr_ci (xmlNodePtr node, const char *name)
   return NULL;
 }
 
+/* Copy `in` (len bytes) dropping embedded NUL bytes; returns a
+ * NUL-terminated allocation so downstream strlen-based consumers
+ * (md_open, txt_open) cannot be truncated by document bytes. */
+static char *
+strip_embedded_nuls (const char *in, gsize len)
+{
+  GString *clean = g_string_sized_new (len + 1);
+  for (gsize i = 0; i < len; i++)
+    if (in[i] != '\0')
+      g_string_append_c (clean, in[i]);
+  return g_string_free (clean, FALSE);
+}
+
 char *
 fw_reflow_bytes_to_utf8 (const char *data, gsize len)
 {
@@ -167,44 +269,57 @@ fw_reflow_bytes_to_utf8 (const char *data, gsize len)
     len -= 3;
   } else if (len >= 2 && (guchar) data[0] == 0xFF &&
              (guchar) data[1] == 0xFE) {
-    /* UTF-16LE BOM */
+    /* UTF-16LE BOM. bytes_written, not strlen: a converted U+0000
+       lands as an embedded NUL in the output and strlen would drop
+       everything past it (#68). */
     g_autoptr (GError) e = NULL;
-    char *out = g_convert (data + 2, len - 2, "UTF-8", "UTF-16LE",
-                           NULL, NULL, &e);
+    gsize written = 0;
+    g_autofree char *out = g_convert (data + 2, len - 2, "UTF-8",
+                                      "UTF-16LE", NULL, &written, &e);
     if (out)
-      return out;
+      return strip_embedded_nuls (out, written);
   } else if (len >= 2 && (guchar) data[0] == 0xFE &&
              (guchar) data[1] == 0xFF) {
     /* UTF-16BE BOM */
     g_autoptr (GError) e = NULL;
-    char *out = g_convert (data + 2, len - 2, "UTF-8", "UTF-16BE",
-                           NULL, NULL, &e);
+    gsize written = 0;
+    g_autofree char *out = g_convert (data + 2, len - 2, "UTF-8",
+                                      "UTF-16BE", NULL, &written, &e);
     if (out)
-      return out;
+      return strip_embedded_nuls (out, written);
   }
 
   if (len == 0)
     return g_strdup ("");
 
-  if (g_utf8_validate_len (data, len, NULL) &&
-      !memchr (data, '\0', len))
+  /* Drop embedded NULs BEFORE the validate fast path (#68): a valid
+   * UTF-8 file with one stray NUL used to fail the !memchr guard,
+   * fall into the Latin-1 converter, and come out mojibaked (every
+   * multi-byte sequence read as Latin-1) with the NUL still in place
+   * to truncate later strlen() consumers. After the strip, a clean
+   * UTF-8 file stays UTF-8. */
+  if (memchr (data, '\0', len)) {
+    char *clean = strip_embedded_nuls (data, len);
+    if (g_utf8_validate_len (clean, strlen (clean), NULL))
+      return clean;
+    g_free (clean);
+    /* Not UTF-8 after all: run the Latin-1 fallback over the raw
+     * bytes below. */
+  } else if (g_utf8_validate_len (data, len, NULL)) {
     return g_strndup (data, len);
-
-  /* Not (clean) UTF-8: Latin-1 always succeeds on arbitrary bytes. */
-  g_autoptr (GError) e = NULL;
-  char *out = g_convert (data, len, "UTF-8", "ISO-8859-1",
-                         NULL, NULL, &e);
-  if (!out)
-    out = g_strdup ("");
-  if (memchr (out, '\0', strlen (out))) {
-    GString *clean = g_string_sized_new (strlen (out));
-    for (const char *p = out; *p; p++)
-      if (*p != '\0')
-        g_string_append_c (clean, *p);
-    g_free (out);
-    out = g_string_free (clean, FALSE);
   }
-  return out;
+
+  /* Not (clean) UTF-8: Latin-1 always succeeds on arbitrary bytes.
+   * Strip over bytes_written, never strlen: Latin-1 maps NUL source
+   * bytes through, and strlen would truncate the strip at the first
+   * one (#68). */
+  g_autoptr (GError) e = NULL;
+  gsize written = 0;
+  g_autofree char *out = g_convert (data, len, "UTF-8", "ISO-8859-1",
+                                    NULL, &written, &e);
+  if (!out)
+    return g_strdup ("");
+  return strip_embedded_nuls (out, written);
 }
 
 gboolean
@@ -231,6 +346,19 @@ fw_reflow_css_block_is_safe (const char *text)
     if (g_ascii_strncasecmp (text + i, "</style", 7) == 0)
       return FALSE;
   return TRUE;
+}
+
+gboolean
+fw_reflow_props_has_token (const char *props, const char *token)
+{
+  if (!props || !token)
+    return FALSE;
+  gchar **tokens = g_strsplit_set (props, " \t\r\n", 0);
+  gboolean hit = FALSE;
+  for (gsize i = 0; tokens[i]; i++)
+    if (g_ascii_strcasecmp (tokens[i], token) == 0) { hit = TRUE; break; }
+  g_strfreev (tokens);
+  return hit;
 }
 
 static gboolean
@@ -283,12 +411,44 @@ fw_reflow_html_process (xmlNodePtr body, const char *doc_id,
       xmlFreeNode (c);
     } else if (c->type == XML_ELEMENT_NODE) {
       scrub_attributes (c);
-      if (xmlStrcasecmp (c->name, BAD_CAST "img") == 0) {
+      gboolean is_img = xmlStrcasecmp (c->name, BAD_CAST "img") == 0;
+      /* SVG <image href|xlk:href> wraps covers and illustrations in
+         many EPUBs (#78); resolve and rewrite it like an <img>. */
+      gboolean is_svg_image = xmlStrcasecmp (c->name, BAD_CAST "image") == 0;
+      if (is_img || is_svg_image) {
         g_autofree char *id = resolver ? resolver (c, user_data) : NULL;
         if (id) {
+          /* URI-escape the id for the framework-img: path (the scheme
+             handler unescapes on lookup): raw `#` `?` `%` or spaces in
+             a manifest id truncate or reinterpret the URI before the
+             handler sees the whole id (#75). The dump re-encodes the
+             attribute as markup, so no separate escape is needed. */
+          g_autofree char *esc = g_uri_escape_string (id, NULL, FALSE);
           g_autofree char *new_src =
-            g_strdup_printf ("framework-img://%s/%s", doc_id, id);
-          xmlSetProp (c, BAD_CAST "src", BAD_CAST new_src);
+            g_strdup_printf ("framework-img://%s/%s", doc_id, esc);
+          if (is_img) {
+            xmlSetProp (c, BAD_CAST "src", BAD_CAST new_src);
+          } else {
+            /* SVG's URL attribute is bare href (SVG2) or namespaced
+               xlink:href (SVG 1.1). libxml2's HTML parser keeps an
+               undeclared prefix as part of the literal attribute NAME
+               ("xlink:href", no namespace), so match the full name:
+               "href" or any ":href" suffix. Rewriting by that exact
+               name replaces in place; matching only "href" would ADD
+               a second attribute and leave the raw URL standing. */
+            for (xmlAttr *a = c->properties; a; a = a->next) {
+              const char *an = (const char *) a->name;
+              gsize an_len = strlen (an);
+              gboolean is_href =
+                g_ascii_strcasecmp (an, "href") == 0 ||
+                (an_len > 5 && g_ascii_strcasecmp (an + an_len - 5,
+                                                   ":href") == 0);
+              if (is_href) {
+                xmlSetNsProp (c, a->ns, a->name, BAD_CAST new_src);
+                break;
+              }
+            }
+          }
         }
       }
       fw_reflow_html_process (c, doc_id, resolver, user_data);

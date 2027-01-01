@@ -28,28 +28,46 @@ fw_comicinfo_name_matches (const char *name)
   return g_ascii_strcasecmp (base, "ComicInfo.xml") == 0;
 }
 
-/* Read the entry the reader is parked on into a fresh buffer. Returns
- * NULL when the entry is missing, oversized, or truncates. */
+/* Read the entry the reader is parked on into a fresh buffer, streamed
+ * in chunks so the 1 MB cap applies to the bytes actually delivered
+ * (the header's declared size is untrusted: streaming-written archives
+ * store 0 in the local header). Returns NULL when the entry is empty,
+ * oversized, or truncates. */
 static guint8 *
-read_current_entry (struct archive *a, struct archive_entry *entry, gsize *out_len)
+read_current_entry (struct archive *a, struct archive_entry *entry,
+                    gsize *out_len)
 {
-  gint64 sz = archive_entry_size (entry);
-  if (sz <= 0 || sz > COMICINFO_MAX_BYTES)
-    return NULL;
-
-  guint8 *bytes = g_malloc ((size_t) sz);
-  size_t total = 0;
-  while (total < (size_t) sz) {
-    la_ssize_t got = archive_read_data (a, bytes + total,
-                                        (size_t) sz - total);
-    if (got <= 0) {
-      g_free (bytes);
-      return NULL;
+  (void) entry;
+  GByteArray *buf = g_byte_array_new ();
+  gchar chunk[65536];
+  la_ssize_t got;
+  gboolean oversize = FALSE;
+  while ((got = archive_read_data (a, chunk, sizeof chunk)) > 0) {
+    if ((gint64) buf->len + got > COMICINFO_MAX_BYTES) {
+      oversize = TRUE;
+      break;
     }
-    total += (size_t) got;
+    g_byte_array_append (buf, (const guint8 *) chunk, (guint) got);
   }
-  *out_len = total;
-  return bytes;
+  if (got < 0 || oversize || buf->len == 0) {
+    g_byte_array_unref (buf);
+    return NULL;
+  }
+  *out_len = buf->len;
+  return g_byte_array_free (buf, FALSE);
+}
+
+GHashTable *
+fw_comicinfo_parse_current_entry (struct archive *a,
+                                  struct archive_entry *entry)
+{
+  gsize len = 0;
+  guint8 *bytes = read_current_entry (a, entry, &len);
+  if (!bytes)
+    return NULL;
+  GHashTable *out = fw_comicinfo_parse ((const char *) bytes, len);
+  g_free (bytes);
+  return out;
 }
 
 /* NUL-terminate and trim an element's text content; "" collapses to a
@@ -154,12 +172,7 @@ fw_comicinfo_extract_from_path (const char *path)
       archive_read_data_skip (a);
       continue;
     }
-    gsize len = 0;
-    guint8 *bytes = read_current_entry (a, entry, &len);
-    if (bytes) {
-      out = fw_comicinfo_parse ((const char *) bytes, len);
-      g_free (bytes);
-    }
+    out = fw_comicinfo_parse_current_entry (a, entry);
     break;   /* first ComicInfo.xml wins, whatever it held */
   }
 

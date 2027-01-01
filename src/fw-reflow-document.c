@@ -104,14 +104,6 @@ fw_reflow_document_get_metadata (FwReflowDocument *self)
 }
 
 gboolean
-fw_reflow_document_supports_html (FwReflowDocument *self)
-{
-  g_return_val_if_fail (FW_IS_REFLOW_DOCUMENT (self), FALSE);
-  FwReflowDocumentInterface *iface = FW_REFLOW_DOCUMENT_GET_IFACE (self);
-  return iface->produce_html != NULL;
-}
-
-gboolean
 fw_reflow_document_produce_html (FwReflowDocument  *self,
                                  const char        *doc_id,
                                  char             **out_html,
@@ -143,8 +135,11 @@ gboolean
 fw_reflow_path_is_supported (const char *path)
 {
   /* One table (fw-format.c) owns every suffix and what each pipeline
-   * can do with it; this predicate just reads the reflow column. */
-  return fw_format_is_reflow (path);
+   * can do with it; this predicate just reads the reflow column. The
+   * sniffing fallback applies so an extensionless or misnamed file
+   * still reaches the pipeline that can open it. */
+  const FwFormatInfo *fmt = fw_format_classify_file (path);
+  return fmt && fmt->reflow != FW_REFLOW_NONE;
 }
 
 FwReflowDocument *
@@ -152,7 +147,7 @@ fw_reflow_document_new_for_path (const char *path, GError **error)
 {
   g_return_val_if_fail (path != NULL, NULL);
 
-  const FwFormatInfo *fmt = fw_format_classify (path);
+  const FwFormatInfo *fmt = fw_format_classify_file (path);
   if (!fmt || fmt->reflow == FW_REFLOW_NONE) {
     g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                  "No reflow backend for: %s", path);

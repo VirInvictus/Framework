@@ -8,6 +8,7 @@ What's done, what's next, what's deferred. Sequenced for maximum performance and
 
 ## Maintenance releases
 
+- **v1.1.0 (2027-01-01):** One source for the format table, reflow HTML shell, and ComicInfo reader; content-sniffed extensionless opens; EPUB/FB2 compatibility and word-level DjVu hits; UI polish and CI/test coverage (#68, #72, #75-#78, #84-#86). See [patchnotes.md](patchnotes.md).
 - **v1.0.17 (2026-12-31):** Rotated-view coordinates, DjVu multi-word search and link hitboxes, scrub-proof thumbnails and the comic size probe, WebView lifecycle hardening, test-harness fixes, and the docs reconciliation (#61-#63, #69-#73, #79-#81). See [patchnotes.md](patchnotes.md).
 - **v1.0.16 (2026-12-31):** PDF attachment saves, reflow search and keyboard fixes, ebook sanitization, and Landlock fallback (#64–#67, #74). See [patchnotes.md](patchnotes.md).
 - **v1.0.15 (2026-12-20):** Display-backed tests in CI and docs aligned with verified reality (#41, #43, #44, #54, #55). See [patchnotes.md](patchnotes.md).

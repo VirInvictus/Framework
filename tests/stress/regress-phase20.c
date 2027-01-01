@@ -220,14 +220,11 @@ test_cbr_cancel_not_sticky (const char *dir)
   g_assert_nonnull (after);
   cairo_surface_destroy (after);
 
-  /* And one through the handle path the cache actually uses. */
-  gpointer handle = fw_document_open_page (doc, 1);
-  g_assert_nonnull (handle);
-  cairo_surface_t *via_handle =
-    fw_document_render_page_from_handle (doc, handle, 1.0, 0);
-  g_assert_nonnull (via_handle);
-  cairo_surface_destroy (via_handle);
-  fw_document_close_page (doc, handle);
+  /* The parsed-handle path is intentionally unused here: the CBR
+     backend leaves open_page/render_page_from_handle NULL (as the PDF
+     backend does), so the cache renders directly and allocates no
+     ParsedEntry records (#86 removed the no-op stubs). The direct
+     renders above pin the non-stickiness contract. */
 
   g_object_unref (doc);
   g_free (cbr);

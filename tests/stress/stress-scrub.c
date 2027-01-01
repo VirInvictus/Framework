@@ -173,6 +173,39 @@ main (int argc, char **argv)
     spin_main_loop (200);
   }
 
+  /* Postcondition the header comment promises: the ledger the walk
+   * accumulated is genuinely capped. Read it right after an eviction
+   * pass (fw_cache_start runs one) with the window drained. The
+   * exact-cap invariant itself is pinned by regress-phase20's
+   * /cache-bytes-cap-trims-prev-slots; this end-to-end assertion uses
+   * a 2x allowance because the pass evicts, then the resubmitted
+   * priority window re-renders some of what it dropped (async by
+   * design) — unbounded growth (the old bug shape) would blow far
+   * past any 2x bound. */
+  int settle_page = page_count > 0 ? page_count - 1 : 0;
+  fw_cache_set_priority (cache, &settle_page, 1);
+  fw_cache_start (cache, 1.0, 0);   /* runs the byte-cap eviction pass */
+  spin_main_loop (5000);            /* drain in-flight renders */
+  gsize cached = fw_cache_get_cached_bytes (cache);
+  gsize cap_bytes = 128 * 1024 * 1024;
+  if (g_getenv ("FW_CACHE_BYTES_CAP_MB")) {
+    int mb = atoi (g_getenv ("FW_CACHE_BYTES_CAP_MB"));
+    if (mb > 0)
+      cap_bytes = (gsize) mb * 1024u * 1024u;
+  }
+  gsize bound = cap_bytes * 2;
+  printf ("cached bytes: %zu (cap %zu, bound %zu)\n",
+          cached, cap_bytes, bound);
+  if (cached > bound) {
+    fprintf (stderr,
+             "FAIL: cache holds %zu bytes, over the %zu byte cap.\n",
+             cached, cap_bytes);
+    fw_cache_stop (cache);
+    g_object_unref (cache);
+    g_object_unref (doc);
+    return 1;
+  }
+
   long rss_peak = rss_peak_mb ();
   printf ("rss: baseline=%ld MB, peak=%ld MB, cap=%ld MB\n",
           rss_baseline, rss_peak, rss_cap_mb);

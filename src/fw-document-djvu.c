@@ -388,7 +388,7 @@ djvu_render_page (FwDocument *doc, int page, double zoom, int rotation)
 #define FW_DJVU_MAX_SEXPR_DEPTH 64
 
 static FwTocNode *
-miniexp_to_toc (ddjvu_document_t *doc, miniexp_t exp, int depth)
+miniexp_to_toc (miniexp_t exp, int depth)
 {
   if (depth > FW_DJVU_MAX_SEXPR_DEPTH || !miniexp_consp (exp))
     return NULL;
@@ -422,7 +422,7 @@ miniexp_to_toc (ddjvu_document_t *doc, miniexp_t exp, int depth)
 
     /* Recurse into children (cddr of the entry) */
     miniexp_t children = miniexp_cddr (entry);
-    node->children = miniexp_to_toc (doc, children, depth + 1);
+    node->children = miniexp_to_toc (children, depth + 1);
 
     if (prev)
       prev->next = node;
@@ -447,7 +447,7 @@ djvu_get_toc (FwDocument *doc)
   if (outline != miniexp_dummy && miniexp_consp (outline)) {
     /* Top-level is (bookmarks entry...) — skip the 'bookmarks' symbol */
     miniexp_t entries = miniexp_cdr (outline);
-    result = miniexp_to_toc (self->djvu_doc, entries, 0);
+    result = miniexp_to_toc (entries, 0);
   }
 
   if (outline != miniexp_dummy)
@@ -458,32 +458,62 @@ djvu_get_toc (FwDocument *doc)
 
 /* ── Search — DjVuLibre text layer search ─────────────────────────── */
 
+/* One hidden-text word leaf: its pixel bbox (bottom-left origin, the
+ * pagetext coordinate space) and the [start, end) span it occupies in
+ * the assembled haystack. */
+typedef struct {
+  int   box[4];
+  guint start;
+  guint end;
+} DjvuWordBox;
+
+/* Collect the word leaves WITH their coordinates, assembling the
+ * haystack (space-separated, same shape as collect_text_from_sexpr)
+ * alongside each word's span. Only nodes carrying a full coordinate
+ * quadruple push a box; coordinate-less strings still join the
+ * haystack so search text stays complete. */
 static void
-collect_text_from_sexpr (miniexp_t exp, GString *buf, int depth)
+collect_word_boxes (miniexp_t exp, GArray *boxes, GString *hay, int depth)
 {
-  if (depth > FW_DJVU_MAX_SEXPR_DEPTH)
+  if (depth > FW_DJVU_MAX_SEXPR_DEPTH || !miniexp_consp (exp))
     return;
 
-  if (miniexp_stringp (exp)) {
-    /* Separate words the way collect_text_in_rect does: concatenated
-     * words turn every multi-word search query into a substring match
-     * against one glued token and produce false hits across word
-     * boundaries. */
-    if (buf->len > 0) g_string_append_c (buf, ' ');
-    g_string_append (buf, miniexp_to_str (exp));
-    return;
+  miniexp_t p = miniexp_cdr (exp);   /* skip the type symbol */
+  int box[4] = { 0, 0, 0, 0 };
+  gboolean have_box = TRUE;
+  for (int i = 0; i < 4 && miniexp_consp (p); i++) {
+    miniexp_t c = miniexp_car (p);
+    if (!miniexp_numberp (c))
+      have_box = FALSE;
+    else
+      box[i] = miniexp_to_int (c);
+    p = miniexp_cdr (p);
   }
 
-  if (!miniexp_consp (exp))
-    return;
-
-  /* S-expression: (type x0 y0 x1 y1 content...) */
-  miniexp_t rest = exp;
-  for (int i = 0; i < 5 && miniexp_consp (rest); i++)
-    rest = miniexp_cdr (rest);
-
-  for (; miniexp_consp (rest); rest = miniexp_cdr (rest))
-    collect_text_from_sexpr (miniexp_car (rest), buf, depth + 1);
+  for (; miniexp_consp (p); p = miniexp_cdr (p)) {
+    miniexp_t child = miniexp_car (p);
+    if (miniexp_stringp (child)) {
+      if (hay->len > 0)
+        g_string_append_c (hay, ' ');
+      guint start = hay->len;
+      /* Append each word ALREADY lowercased: the haystack is searched
+         in lowered form and the spans must index that exact buffer.
+         Lowering the assembled haystack in one pass would shift spans
+         wherever casefolding changes byte length (e.g. U+0130 → two
+         chars). */
+      g_autofree char *word_lower = g_utf8_strdown (miniexp_to_str (child), -1);
+      g_string_append (hay, word_lower);
+      if (have_box) {
+        DjvuWordBox wb;
+        memcpy (wb.box, box, sizeof box);
+        wb.start = start;
+        wb.end = hay->len;
+        g_array_append_val (boxes, wb);
+      }
+    } else {
+      collect_word_boxes (child, boxes, hay, depth + 1);
+    }
+  }
 }
 
 /* Collect word text whose bbox overlaps [qx0,qy0,qx1,qy1], expressed in
@@ -556,34 +586,73 @@ djvu_search (FwDocument *doc, const char *text, int page)
     return hits;
   }
 
-  /* Extract the page's full text and do a plain substring search:
-   * proper rectangle-based hit reporting would require walking the
-   * tree with coordinates. */
+  /* Walk the hidden-text tree with coordinates: each word leaf keeps
+     its pixel bbox and its span in the assembled haystack, so a
+     substring match maps to the covering word box(es) instead of the
+     whole page (#78). */
+  GArray *boxes = g_array_new (FALSE, FALSE, sizeof (DjvuWordBox));
   GString *buf = g_string_new (NULL);
-  collect_text_from_sexpr (page_text, buf, 0);
+  collect_word_boxes (page_text, boxes, buf, 0);
   ddjvu_miniexp_release (self->djvu_doc, page_text);
 
-  /* Without word coordinates, report a hit covering the whole page. */
   double width, height;
   djvu_get_page_size (doc, page, &width, &height);
   ddjvu_pageinfo_t info = {0};
+  double scale = 72.0 / 300.0;
   if (ddjvu_document_get_pageinfo (self->djvu_doc, page, &info) == DDJVU_JOB_OK) {
     double dpi = info.dpi > 0 ? info.dpi : 300.0;
-    width = info.width * 72.0 / dpi;
-    height = info.height * 72.0 / dpi;
+    scale = 72.0 / dpi;
+    width = info.width * scale;
+    height = info.height * scale;
+  } else {
+    /* pageinfo failed but hidden text may still exist: derive the
+     * pixel height from the page-size fallback (points/scale) so the
+     * y-flip below stays positive (#review). */
+    double dpi = 300.0;
+    info.height = (int) (height / scale * (dpi / 72.0));
+    info.width = (int) (width / scale * (dpi / 72.0));
   }
   g_mutex_unlock (&self->render_lock);
 
-  g_autofree char *haystack_lower = g_utf8_strdown (buf->str, -1);
+  /* buf is already lowercase: collect_word_boxes lowercases per word
+     so its spans index the buffer exactly. */
   g_autofree char *needle_lower = g_utf8_strdown (text, -1);
   size_t needle_len = strlen (needle_lower);
-  const char *p = haystack_lower;
-  FwSearchHit hit = { .page = page, .x1 = width, .y1 = height };
+  const char *p = buf->str;
   while (needle_len && (p = strstr (p, needle_lower)) != NULL) {
+    guint s = (guint) (p - buf->str);
+    guint e = s + (guint) needle_len;
+    /* Union of every word box overlapping the match; a whole-page
+       fallback only when the match maps to no coordinate-carrying
+       word at all. */
+    double x0 = 0, y0 = 0, x1 = width, y1 = height;
+    gboolean covered = FALSE;
+    for (guint i = 0; i < boxes->len; i++) {
+      DjvuWordBox *wb = &g_array_index (boxes, DjvuWordBox, i);
+      if (wb->start >= e || wb->end <= s)
+        continue;
+      /* Pixel (bottom-left) → point (top-left), the same flip
+         djvu_get_links applies. */
+      double bx0 = wb->box[0] * scale;
+      double bx1 = wb->box[2] * scale;
+      double by0 = (info.height - wb->box[3]) * scale;
+      double by1 = (info.height - wb->box[1]) * scale;
+      if (!covered) {
+        x0 = bx0; y0 = by0; x1 = bx1; y1 = by1;
+        covered = TRUE;
+      } else {
+        if (bx0 < x0) x0 = bx0;
+        if (by0 < y0) y0 = by0;
+        if (bx1 > x1) x1 = bx1;
+        if (by1 > y1) y1 = by1;
+      }
+    }
+    FwSearchHit hit = { .page = page, .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
     g_array_append_val (hits, hit);
     p += needle_len;
   }
 
+  g_array_unref (boxes);
   g_string_free (buf, TRUE);
   return hits;
 }

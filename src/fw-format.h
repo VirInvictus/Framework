@@ -50,11 +50,24 @@ typedef struct {
 
 /* The format entry whose pattern matches `path` (case-insensitive;
  * compound suffixes like .fb2.zip included), or NULL for an
- * unrecognized path. */
+ * unrecognized path. Suffix-only: no I/O. */
 const FwFormatInfo *fw_format_classify (const char *path);
 
-/* TRUE when the reflow pipeline claims this format. */
+/* fw_format_classify with a content-sniffing fallback: when the
+ * suffix classifies to nothing, up to 4 KB of leading bytes are
+ * matched (via g_content_type_guess) against the table's unambiguous
+ * MIME lists. Generic guesses (text/plain, plain zip) stay NULL so
+ * arbitrary files never silently open as TXT and suffix routing is
+ * never second-guessed. Reads the file only when the suffix fails. */
+const FwFormatInfo *fw_format_classify_file (const char *path);
+
+/* TRUE when the reflow pipeline claims this format (suffix-only). */
 gboolean fw_format_is_reflow (const char *path);
+
+/* TRUE when `path` has a fixed-layout backend in the table (the
+ * prefer-fixed-layout gate: TXT, Markdown, and .fb2.zip have none and
+ * must never be routed at MuPDF). */
+gboolean fw_format_has_fixed (const char *path);
 
 /* Every chooser pattern / MIME type in the table (NULL-terminated
  * arrays owned by the table; do not free). */

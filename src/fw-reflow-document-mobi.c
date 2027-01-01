@@ -38,7 +38,6 @@ struct _FwReflowDocumentMobi {
    * mobi_get_resources / the framework-img://.../res/ scheme. NULL for
    * KF7 and for KF8 without publisher flows. */
   GHashTable   *resources;
-  char         *path;
 };
 
 static void fw_reflow_document_mobi_iface_init (FwReflowDocumentInterface *iface);
@@ -102,14 +101,20 @@ mobi_collect_filepos (const char *body, gsize len)
     p = g_strstr_len (p, end - p, needle);
     if (!p) break;
     p += nlen;
-    char q = 0;
-    if (p < end && (*p == '"' || *p == '\'')) { q = *p; p++; }
-    (void) q;
+    if (p < end && (*p == '"' || *p == '\''))
+      p++;
 
     guint32 val = 0;
     const char *digits = p;
     while (p < end && *p >= '0' && *p <= '9') {
-      if (val > UINT32_MAX / 10) { p = end; break; }
+      /* Overflow guard on both halves: `val > MAX/10` alone still
+         admits 4294967296..4294967299 (last digit below the MODULO
+         remainder) (#75). */
+      if (val > UINT32_MAX / 10 ||
+          (val == UINT32_MAX / 10 && (guint32)(*p - '0') > UINT32_MAX % 10)) {
+        p = end;
+        break;
+      }
       val = val * 10 + (guint32)(*p - '0');
       p++;
     }
@@ -237,38 +242,8 @@ positions_sort_unique (GArray *positions)
   g_array_set_size (positions, w);
 }
 
-/* Concatenate descendant text content of a node, normalised to
- * single-space whitespace and trimmed. Used for TOC labels. */
-static char *
-mobi_node_text (xmlNode *node)
-{
-  GString *out = g_string_new (NULL);
-  for (xmlNode *c = node; c; c = c->next) {
-    if (c->type == XML_TEXT_NODE && c->content)
-      g_string_append (out, (const char *)c->content);
-    else if (c->type == XML_ELEMENT_NODE) {
-      g_autofree char *inner = mobi_node_text (c->children);
-      if (inner) g_string_append (out, inner);
-    }
-  }
-  /* Squash whitespace runs to single space. */
-  GString *sq = g_string_new (NULL);
-  gboolean prev_ws = TRUE;
-  for (gsize i = 0; i < out->len; i++) {
-    char ch = out->str[i];
-    if (g_ascii_isspace (ch)) {
-      if (!prev_ws) g_string_append_c (sq, ' ');
-      prev_ws = TRUE;
-    } else {
-      g_string_append_c (sq, ch);
-      prev_ws = FALSE;
-    }
-  }
-  while (sq->len > 0 && g_ascii_isspace (sq->str[sq->len - 1]))
-    g_string_truncate (sq, sq->len - 1);
-  g_string_free (out, TRUE);
-  return g_string_free (sq, FALSE);
-}
+/* Concatenation of descendant text for TOC labels lives in the shared
+ * module: fw_reflow_xml_collect_text (fw-reflow-html.h). */
 
 /* Walk for `<reference type="toc" filepos="N" title=X>` — typical
  * `<guide>` chapter list. Returns count emitted. */
@@ -327,7 +302,7 @@ mobi_walk_a_filepos (FwReflowDocumentMobi *self, xmlNode *node)
     if (g_ascii_strcasecmp ((const char *)n->name, "a") == 0) {
       g_autofree char *filepos = fw_reflow_xml_get_attr_ci (n, "filepos");
       if (filepos && *filepos) {
-        g_autofree char *label = mobi_node_text (n->children);
+        g_autofree char *label = fw_reflow_xml_collect_text (n->children);
         if (label && *label) {
           guint64 v = g_ascii_strtoull (filepos, NULL, 10);
           g_autofree char *anchor = g_strdup_printf ("filepos_%u", (guint32) v);
@@ -414,7 +389,6 @@ mobi_open (FwReflowDocument *doc, const char *path, GError **error)
   if (m->body_len == 0) {
     /* Empty body — open succeeds with metadata only; user sees an
      * empty document. Better than failing the open path. */
-    self->path = g_strdup (path);
     fw_mobi_parsed_free (m);
     return TRUE;
   }
@@ -477,7 +451,6 @@ mobi_open (FwReflowDocument *doc, const char *path, GError **error)
   if (!xdoc) {
     g_warning ("mobi: htmlReadMemory returned NULL");
     fw_mobi_parsed_free (m);
-    self->path = g_strdup (path);
     return TRUE;
   }
 
@@ -501,7 +474,6 @@ mobi_open (FwReflowDocument *doc, const char *path, GError **error)
   xmlFreeDoc (xdoc);
 
   fw_mobi_parsed_free (m);
-  self->path = g_strdup (path);
   return TRUE;
 }
 
@@ -619,7 +591,7 @@ mobi_collect_head_css (xmlNodePtr node, const char *doc_id,
       xmlChar *rel  = xmlGetProp (n, BAD_CAST "rel");
       xmlChar *href = xmlGetProp (n, BAD_CAST "href");
       if (rel && href
-          && g_ascii_strcasecmp ((const char *) rel, "stylesheet") == 0
+          && fw_reflow_props_has_token ((const char *) rel, "stylesheet")
           && g_str_has_prefix ((const char *) href, "kindle:flow:")) {
         const char *idp = (const char *) href + strlen ("kindle:flow:");
         char idbuf[16];
@@ -700,41 +672,20 @@ mobi_produce_html (FwReflowDocument *doc, const char *doc_id,
                               self->image_bytes);
       mobi_rewrite_links (body->children, self->frag_offsets);
       g_string_append (sec, "<section data-spine=\"0\" id=\"spine-0\">");
-      xmlBufferPtr buf = xmlBufferCreate ();
-      for (xmlNodePtr c = body->children; c; c = c->next) {
-        xmlBufferEmpty (buf);
-        htmlNodeDump (buf, d, c);
-        const xmlChar *dumped = xmlBufferContent (buf);
-        if (dumped)
-          g_string_append (sec, (const char *) dumped);
-      }
-      xmlBufferFree (buf);
+      fw_reflow_html_dump_children (d, body, sec);
       g_string_append (sec, "</section>");
     }
     xmlFreeDoc (d);
   }
 
-  GString *out = g_string_new ("<!DOCTYPE html>\n<html");
-  if (lang && *lang) {
-    /* Untrusted document data interpolated into an attribute: escape it
-     * (matches the EPUB/FB2 backends). */
-    g_autofree char *esc = g_markup_escape_text (lang, -1);
-    g_string_append_printf (out, " lang=\"%s\"", esc);
-  }
-  g_string_append (out, "><head><meta charset=\"utf-8\">");
-  if (title && *title) {
-    g_autofree char *esc = g_markup_escape_text (title, -1);
-    g_string_append_printf (out, "<title>%s</title>", esc);
-  }
-  /* Publisher (flow) CSS first, then the reading stylesheet: its
-   * !important body rules keep theme/typography sovereignty. The
+  /* Publisher (flow) CSS is the shell's extra head content: the shared
+   * opener emits it before the reading stylesheet, whose !important
+   * body rules keep theme/typography sovereignty and whose
    * fw-reading-css id lets fw_webview_set_publisher_styles leave it
    * enabled while it toggles the fw-pub sheets (matches EPUB v0.79). */
-  if (pubcss->len)
-    g_string_append (out, pubcss->str);
-  g_string_append (out, "<style id=\"fw-reading-css\">");
-  g_string_append (out, fw_reflow_reading_css ());
-  g_string_append (out, "</style></head><body>");
+  GString *out = g_string_new (NULL);
+  fw_reflow_html_open_shell (out, lang, title,
+                             pubcss->len ? pubcss->str : NULL);
 
   /* Synthetic cover: only when the EXTH cover image exists and the body
    * doesn't already reference it (avoids a doubled cover). */
@@ -753,7 +704,7 @@ mobi_produce_html (FwReflowDocument *doc, const char *doc_id,
   }
 
   g_string_append (out, sec->str);
-  g_string_append (out, "</body></html>");
+  fw_reflow_html_close_shell (out);
 
   if (out_images)
     *out_images = self->image_bytes ? g_hash_table_ref (self->image_bytes) : NULL;
@@ -781,7 +732,6 @@ fw_reflow_document_mobi_finalize (GObject *object)
   g_clear_pointer (&self->html_body, g_free);
   g_clear_pointer (&self->frag_offsets, g_array_unref);
   g_clear_pointer (&self->resources, g_hash_table_unref);
-  g_clear_pointer (&self->path,     g_free);
   G_OBJECT_CLASS (fw_reflow_document_mobi_parent_class)->finalize (object);
 }
 

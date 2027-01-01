@@ -855,11 +855,24 @@ test_djvu_search_multiword (void)
   int pages = MIN (fw_document_get_page_count (doc), 120);
 
   guint phrase_hits = 0;
+  double max_box_w = 0, page_w_max = 0;
   for (int page = 0; page < pages; page++) {
     g_autoptr (GArray) hits = fw_document_search (doc, "surface tension", page);
     phrase_hits += hits->len;
+    double pw, ph;
+    fw_document_get_page_size (doc, page, &pw, &ph);
+    if (pw > page_w_max) page_w_max = pw;
+    for (guint h = 0; h < hits->len; h++) {
+      FwSearchHit *hit = &g_array_index (hits, FwSearchHit, h);
+      double w = hit->x1 - hit->x0;
+      if (w > max_box_w) max_box_w = w;
+    }
   }
   g_assert_cmpuint (phrase_hits, >, 0);
+
+  /* Word-level boxes (#78): a two-word hit spans two adjacent words,
+   * nowhere near the old whole-page rectangle (full page width). */
+  g_assert_cmpfloat (max_box_w, <, page_w_max * 0.5);
 
   guint glued_hits = 0;
   for (int page = 0; page < pages; page++) {

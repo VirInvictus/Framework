@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-**Spec revision:** 12 (2026-12-31, tracks 1.0.17)
+**Spec revision:** 13 (2027-01-01, tracks 1.1.0)
 **Target:** Wayland Linux (Hyprland-first, GNOME-compatible), GTK4
 **Language:** C (C17)
 **Build System:** Meson
@@ -219,8 +219,9 @@ A floating `GtkRevealer` inside the root `GtkOverlay` (v0.80.0; was `AdwOverlayS
 - Tree view with expandable nodes
 - Click a node → navigate to that page/destination
 - Highlight current position in TOC as user scrolls
-- Filter entry (F9 opens the sidebar with the search bar armed when a TOC exists): typing filters both the fixed-layout and reflow TOC trees live
-- If document has no TOC → sidebar shows a "No table of contents" placeholder
+- Filter entry (F9 opens the sidebar with the search bar armed when a TOC exists): typing filters both the fixed-layout and reflow TOC trees live (one shared predicate, `fw-toc-filter.c`)
+- If document has no TOC → sidebar shows a "No table of contents" placeholder (both sidebars)
+- Escape on an already-empty filter dismisses the open sidebar; Escape with filter text clears the filter first
 - Sidebar width: ~280px default, resizable is a nice-to-have
 
 ### 3.3 Main View Area (FrameworkView)

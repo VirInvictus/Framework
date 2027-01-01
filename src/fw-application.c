@@ -52,8 +52,24 @@ open_file_cb (GObject *source, GAsyncResult *result, gpointer user_data)
     return;  /* user cancelled */
 
   g_autofree char *path = g_file_get_path (file);
-  if (!path)
+  if (!path) {
+    /* Non-local URI (remote share, portal-exported sandbox file):
+       say so instead of silently doing nothing (#77). */
+    g_autofree char *uri = g_file_get_uri (file);
+    GtkWindow *win = gtk_application_get_active_window (
+      GTK_APPLICATION (g_application_get_default ()));
+    if (win) {
+      g_autofree char *detail = g_strdup_printf (
+        "%s is not a local file; Framework reads local documents only.",
+        uri ? uri : "The selected location");
+      GtkAlertDialog *dlg = gtk_alert_dialog_new (
+        "%s", "Cannot open remote location");
+      gtk_alert_dialog_set_detail (dlg, detail);
+      gtk_alert_dialog_show (dlg, win);
+      g_object_unref (dlg);
+    }
     return;
+  }
 
   /* The chooser can outlive the window that raised it (the user opened
    * another Framework window or closed this one mid-pick). Honor the
@@ -89,18 +105,22 @@ open_action (GSimpleAction *action, GVariant *parameter, gpointer user_data)
   GtkFileFilter *filter = gtk_file_filter_new ();
   gtk_file_filter_set_name (filter, "Supported Documents");
   /* The format table (fw-format.h) is the one list of supported
-   * suffixes and MIME associations; the chooser reads its union. */
+   * suffixes and MIME associations; the chooser reads its union and
+   * nothing else. */
   for (const char *const *mime = fw_format_all_mimes (); *mime; mime++)
     gtk_file_filter_add_mime_type (filter, *mime);
   for (const char *const *pat = fw_format_all_patterns (); *pat; pat++)
     gtk_file_filter_add_pattern (filter, *pat);
-  gtk_file_filter_add_mime_type (filter, "application/x-fictionbook+xml");
-  gtk_file_filter_add_mime_type (filter, "application/x-mobipocket-ebook");
-  gtk_file_filter_add_mime_type (filter, "text/plain");
-  gtk_file_filter_add_mime_type (filter, "text/markdown");
+
+  /* "All Files" fallback: a misnamed or uppercase-suffixed file the
+     pattern filter greys out can still be picked and routed (#77). */
+  GtkFileFilter *all = gtk_file_filter_new ();
+  gtk_file_filter_set_name (all, "All Files");
+  gtk_file_filter_add_pattern (all, "*");
 
   GListStore *filters = g_list_store_new (GTK_TYPE_FILE_FILTER);
   g_list_store_append (filters, filter);
+  g_list_store_append (filters, all);
   gtk_file_dialog_set_filters (dialog, G_LIST_MODEL (filters));
   gtk_file_dialog_set_default_filter (dialog, filter);
 
