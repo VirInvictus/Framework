@@ -126,7 +126,7 @@ modules:
         tag: v1.2.0
         # flatpak-builder-lint requires both tag and commit on type:git
         # sources; bump together with the tag every release (#76).
-        commit: c32ae20a23a563f383a403f91162a083b8d726a1
+        commit: 41b0884aa55bac836a185e6fc56ed530c2507832
         x-checker-data:
           type: git
           tag-pattern: '^v[\d.]+$'
