@@ -27,9 +27,12 @@
 #include "fw-mobi-parser.h"
 #include "fw-sandbox.h"
 #include "corpus-root.h"
+#include "minimal-pdf.h"
 
+#include <gio/gio.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <cairo.h>
 #include <errno.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -882,6 +885,93 @@ test_djvu_search_multiword (void)
   g_assert_cmpuint (glued_hits, ==, 0);
 }
 
+
+/* ── Synthetic encrypted PDF (#83; headless) ──────────────────────── *
+ *
+ * write_minimal_pdf + qpdf --encrypt builds a user-password-encrypted
+ * document; the factory must report the typed PASSWORD_REQUIRED error
+ * on missing/wrong passwords and open cleanly with the right one. */
+
+static void test_encrypted_pdf_factory (const char *dir);
+
+static void
+test_encrypted_pdf_wrap (gconstpointer data)
+{
+  /* qpdf is a test-only tool (builds the encrypted fixture); skip
+   * cleanly where it is not installed. */
+  gchar *path = g_find_program_in_path ("qpdf");
+  if (!path) {
+    g_test_skip ("qpdf not installed: cannot build the encrypted fixture");
+    return;
+  }
+  g_free (path);
+  test_encrypted_pdf_factory ((const char *) data);
+}
+
+static void
+test_encrypted_pdf_factory (const char *dir)
+{
+  g_test_message ("pdf: encrypted factory contract (missing/wrong/right)");
+
+  g_autofree char *plain = g_build_filename (dir, "enc-plain.pdf", NULL);
+  write_minimal_pdf (plain, 1);
+  g_autofree char *enc = g_build_filename (dir, "enc.pdf", NULL);
+  /* qpdf encryption options must be terminated with "--" before the
+   * positional files. */
+  char *argv[] = { "qpdf", "--encrypt", "--user-password=secretpw",
+                   "--owner-password=secretpw", "--bits=256", "--",
+                   plain, enc, NULL };
+  GSubprocessLauncher *launch = g_subprocess_launcher_new (0);
+  g_subprocess_launcher_setenv (launch, "G_TEST_SRCDIR", "", TRUE);
+  g_subprocess_launcher_setenv (launch, "G_TEST_BUILDDIR", "", TRUE);
+  GError *error = NULL;
+  g_autoptr (GSubprocess) sub = g_subprocess_launcher_spawnv (
+    launch, (const gchar * const *) argv, &error);
+
+  g_assert_no_error (error);
+  g_assert_nonnull (sub);
+  g_subprocess_wait (sub, NULL, &error);
+  g_assert_no_error (error);
+  /* Exit 3 = "succeeded with warnings": qpdf recovers the slightly-off
+   * xref the minimal fixture carries (MuPDF tolerates the same). */
+  int qexit = g_subprocess_get_exit_status (sub);
+  g_assert_true (qexit == 0 || qexit == 3);
+  g_clear_object (&launch);
+  g_assert_true (g_file_test (enc, G_FILE_TEST_EXISTS));
+
+  /* No password: typed PASSWORD_REQUIRED, not a generic failure. */
+  error = NULL;
+  FwDocument *doc = fw_document_new_for_path (enc, &error);
+  g_assert_null (doc);
+  g_assert_error (error, FW_DOCUMENT_ERROR,
+                  FW_DOCUMENT_ERROR_PASSWORD_REQUIRED);
+  g_clear_error (&error);
+
+  /* Wrong password: same typed error (retryable prompt). */
+  doc = fw_document_new_for_path_with_password (enc, "wrongpw", &error);
+  g_assert_null (doc);
+  g_assert_error (error, FW_DOCUMENT_ERROR,
+                  FW_DOCUMENT_ERROR_PASSWORD_REQUIRED);
+  g_clear_error (&error);
+
+  /* Right password: opens, renders page 0. */
+  doc = fw_document_new_for_path_with_password (enc, "secretpw", &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (doc);
+  g_assert_cmpint (fw_document_get_page_count (doc), ==, 1);
+  cairo_surface_t *surf = fw_document_render_page (doc, 0, 1.0, 0);
+  g_assert_nonnull (surf);
+  cairo_surface_destroy (surf);
+  g_object_unref (doc);
+
+  /* A working password must authenticate every render instance: the
+   * store-size probe runs all 8 instances at open, so reaching this
+   * point already proves it. */
+
+  (void) g_remove (plain);
+  (void) g_remove (enc);
+}
+
 /* ── Harness ───────────────────────────────────────────────────────── */
 
 typedef struct {
@@ -943,6 +1033,7 @@ main (int argc, char **argv)
   g_test_add_func ("/final-audit/wide-toc-cleanup", test_wide_toc_cleanup);
   g_test_add_func ("/final-audit/djvu-search-case-mapping", test_djvu_search_case_mapping);
   g_test_add_func ("/final-audit/djvu-search-multiword", test_djvu_search_multiword);
+  g_test_add_data_func ("/final-audit/encrypted-pdf-factory", fixture.dir, test_encrypted_pdf_wrap);
   int status = g_test_run ();
   teardown ();
   return status;

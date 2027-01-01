@@ -123,28 +123,39 @@ find_webkit_exec_dir (void)
 }
 
 /* Build a ruleset handling `fs_access`, adding EXECUTE allow rules for
- * `exec_dirs` (all required) when EXECUTE is in the handled set.
- * Returns the ruleset fd, or -1 when any required piece fails —
- * with EXECUTE handled but a rule missing, every execve in the process
- * (and its children) would fail, which is worse than no ruleset. */
+ * `exec_dirs` (all required) when EXECUTE is in the handled set, and
+ * carrying `net_access` / `scoped` when the caller decided the kernel
+ * supports them. Returns the ruleset fd, or -1 when any required piece
+ * fails — with EXECUTE handled but a rule missing, every execve in the
+ * process (and its children) would fail, which is worse than no
+ * ruleset. */
 static int
 build_ruleset (__u64 fs_access, __u64 net_access G_GNUC_UNUSED,
+               __u64 scoped G_GNUC_UNUSED,
                const char *const *exec_dirs, gsize n_dirs)
 {
   struct landlock_ruleset_attr ruleset_attr = {
     .handled_access_fs = fs_access,
   };
 #ifdef LANDLOCK_ACCESS_NET_BIND_TCP
-  /* Network deny needs kernel ABI >= 4: passing handled_access_net to
-   * an older kernel (or a smaller-struct kernel) fails the whole
-   * ruleset, so the attribute — and its size — are only set when the
-   * caller decided this kernel supports it. */
+  /* Every handled_access_* field past fs needs its kernel ABI: passing
+   * a field an older kernel's ruleset parser doesn't know fails the
+   * whole ruleset, so each field — and the attribute size covering it
+   * — is only set when the caller decided this kernel supports it.
+   * The size is computed per enabled field (net needs ABI 4, scoped
+   * needs ABI 6; the struct grows scoped-after-net). */
   size_t attr_size = offsetof (struct landlock_ruleset_attr,
                                handled_access_net);
   if (net_access) {
     ruleset_attr.handled_access_net = net_access;
+    attr_size = offsetof (struct landlock_ruleset_attr, scoped);
+  }
+#ifdef LANDLOCK_SCOPE_SIGNAL
+  if (scoped) {
+    ruleset_attr.scoped = scoped;
     attr_size = sizeof (ruleset_attr);
   }
+#endif
 #else
   size_t attr_size = sizeof (ruleset_attr);
 #endif
@@ -220,15 +231,35 @@ fw_sandbox_drop_execute (void)
    * restrictions too, closing the window for GLib worker threads that
    * predate the sandbox call. */
   __u64 net_access = 0;
+  __u64 scoped_access = 0;
   __u32 restrict_flags = 0;
 #ifdef LANDLOCK_ACCESS_NET_BIND_TCP
   if (abi >= 4)
     net_access = LANDLOCK_ACCESS_NET_BIND_TCP
                | LANDLOCK_ACCESS_NET_CONNECT_TCP;
 #endif
+#ifdef LANDLOCK_ACCESS_NET_BIND_UDP
+  /* UDP deny (ABI >= 10): blocks DNS/QUIC/UDP exfiltration alongside
+     the TCP deny. Wayland, D-Bus, and local CUPS-over-socket are
+     AF_UNIX and unaffected; FW_NO_LANDLOCK=1 restores UDP. */
+  if (abi >= 10)
+    net_access |= LANDLOCK_ACCESS_NET_BIND_UDP
+                | LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP;
+#endif
 #ifdef LANDLOCK_RESTRICT_SELF_TSYNC
   if (abi >= 8)
     restrict_flags |= LANDLOCK_RESTRICT_SELF_TSYNC;
+#endif
+#ifdef LANDLOCK_SCOPE_SIGNAL
+  /* Signal scoping (ABI >= 6): a compromised parser process can no
+     * longer signal unrelated user processes. Abstract-Unix-socket
+     * scoping is deliberately NOT enabled here: Xwayland's X11
+     * fallback uses abstract-namespace sockets, and scoping them
+     * breaks X11 clients — live verification against a real Xwayland
+     * session is the recorded Option A precondition, and it has not
+     * been run. */
+  if (abi >= 6)
+    scoped_access = LANDLOCK_SCOPE_SIGNAL;
 #endif
   g_autofree char *webkit_dir = find_webkit_exec_dir ();
   if (webkit_dir) {
@@ -243,7 +274,7 @@ fw_sandbox_drop_execute (void)
         required[n++] = exec_dirs[i];
     if (n >= 2) {
       ruleset_fd = build_ruleset (make_access | LANDLOCK_ACCESS_FS_EXECUTE,
-                                  net_access, required, n);
+                                  net_access, scoped_access, required, n);
       exec_dropped = ruleset_fd >= 0;
     }
   } else {
@@ -252,7 +283,8 @@ fw_sandbox_drop_execute (void)
   }
 
   if (ruleset_fd < 0)
-    ruleset_fd = build_ruleset (make_access, net_access, NULL, 0);
+    ruleset_fd = build_ruleset (make_access, net_access, scoped_access,
+                                NULL, 0);
   if (ruleset_fd < 0)
     return;
 
@@ -273,10 +305,21 @@ fw_sandbox_drop_execute (void)
   if (result != 0) {
     FW_TRACE_WINDOW ("landlock_restrict_self failed (errno=%d)", errno);
   } else {
+#ifdef LANDLOCK_ACCESS_NET_BIND_UDP
     FW_TRACE_WINDOW ("landlock applied (%s): dropped %s%s (abi=%d)",
                      restrict_flags ? "TSYNC" : "calling thread",
                      exec_dropped ? "EXECUTE + MAKE_*" : "MAKE_*",
-                     net_access ? " + TCP bind/connect" : "", abi);
+                     (net_access & LANDLOCK_ACCESS_NET_BIND_UDP)
+                       ? " + TCP/UDP bind+connect/send"
+                       : " + TCP bind/connect",
+                     abi);
+#else
+    FW_TRACE_WINDOW ("landlock applied (%s): dropped %s%s (abi=%d)",
+                     restrict_flags ? "TSYNC" : "calling thread",
+                     exec_dropped ? "EXECUTE + MAKE_*" : "MAKE_*",
+                     net_access ? " + TCP bind/connect" : "",
+                     abi);
+#endif
   }
   close (ruleset_fd);
 }

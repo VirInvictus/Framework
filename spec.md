@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-**Spec revision:** 13 (2027-01-01, tracks 1.1.0)
+**Spec revision:** 14 (2027-01-01, tracks 1.2.0)
 **Target:** Wayland Linux (Hyprland-first, GNOME-compatible), GTK4
 **Language:** C (C17)
 **Build System:** Meson
@@ -418,7 +418,7 @@ Two pipelines: **fixed-layout** (rasterized pages through the velocity cache) an
 
 | Format | Backend | Pipeline | Extensions |
 |--------|---------|----------|------------|
-| PDF | MuPDF (libmupdf) | fixed-layout | `.pdf` |
+| PDF | MuPDF (libmupdf) | fixed-layout | `.pdf` (encrypted documents open through a session-only password prompt) |
 | XPS | MuPDF | fixed-layout | `.xps`, `.oxps` |
 | DjVu | DjVuLibre (libdjvu) | fixed-layout | `.djvu`, `.djv` |
 | Comics (ZIP/7z/tar) | MuPDF | fixed-layout | `.cbz`, `.cb7`, `.cbt` |

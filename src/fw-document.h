@@ -10,6 +10,17 @@
 
 G_BEGIN_DECLS
 
+/* Errors reported by the open path. PASSWORD_REQUIRED means the
+ * document is encrypted and either no password was supplied or the
+ * supplied one failed MuPDF authentication — the caller may prompt
+ * and retry through fw_document_new_for_path_with_password (#83). */
+#define FW_DOCUMENT_ERROR (fw_document_error_quark ())
+GQuark fw_document_error_quark (void);
+
+typedef enum {
+  FW_DOCUMENT_ERROR_PASSWORD_REQUIRED,
+} FwDocumentError;
+
 /* ── TOC node ─────────────────────────────────────────────────────── */
 
 typedef struct _FwTocNode FwTocNode;
@@ -89,6 +100,15 @@ struct _FwDocumentInterface {
   gboolean         (*open)           (FwDocument   *self,
                                       const char   *path,
                                       GError      **error);
+
+  /* Optional: open with a password (PDF encryption). NULL for backends
+   * without password support; the factory falls back to `open`, which
+   * is correct because only a backend that can report
+   * FW_DOCUMENT_ERROR_PASSWORD_REQUIRED can ever need this. */
+  gboolean         (*open_with_password) (FwDocument   *self,
+                                          const char   *path,
+                                          const char   *password,
+                                          GError      **error);
 
   int              (*get_page_count) (FwDocument   *self);
   void             (*get_page_size)  (FwDocument   *self,
@@ -288,5 +308,14 @@ void             fw_document_emit_geometry_changed (FwDocument *self);
 
 FwDocument *fw_document_new_for_path (const char  *path,
                                      GError     **error);
+
+/* fw_document_new_for_path with a document password (PDF encryption).
+ * A wrong or missing password surfaces as
+ * FW_DOCUMENT_ERROR_PASSWORD_REQUIRED — never a generic failure — so
+ * the window can prompt again (#83). The password is used for this
+ * open only: not stored on the document, not persisted, not logged. */
+FwDocument *fw_document_new_for_path_with_password (const char  *path,
+                                                    const char  *password,
+                                                    GError     **error);
 
 G_END_DECLS

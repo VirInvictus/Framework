@@ -10,6 +10,15 @@
 #include "fw-document-cbr.h"
 #include "fw-debug.h"
 
+GQuark
+fw_document_error_quark (void)
+{
+  static GQuark q = 0;
+  if (G_UNLIKELY (q == 0))
+    q = g_quark_from_static_string ("fw-document-error-quark");
+  return q;
+}
+
 #include <gio/gio.h>
 #include <string.h>
 
@@ -324,8 +333,9 @@ fw_document_is_spread_filename (FwDocument *self, int page)
 
 /* ── Factory — pick backend by file extension ─────────────────────── */
 
-FwDocument *
-fw_document_new_for_path (const char *path, GError **error)
+static FwDocument *
+fw_document_new_impl (const char *path, const char *password,
+                     GError **error)
 {
   g_return_val_if_fail (path != NULL, NULL);
 
@@ -390,18 +400,41 @@ fw_document_new_for_path (const char *path, GError **error)
 
   FW_TRACE_DOC ("opening '%s' with %s backend", path, backend_label);
 
-  if (!fw_document_open (doc, path, error)) {
-    /* Callers may legally pass error == NULL; don't deref it for the
-     * trace line. */
-    if (error && *error)
-      FW_TRACE_DOC ("open FAILED: %s", (*error)->message);
-    else
-      FW_TRACE_DOC ("open FAILED (no error set)");
-    g_object_unref (doc);
-    return NULL;
+  {
+    FwDocumentInterface *open_iface = FW_DOCUMENT_GET_IFACE (doc);
+    gboolean opened =
+      (password && open_iface->open_with_password)
+        ? open_iface->open_with_password (doc, path, password, error)
+        : fw_document_open (doc, path, error);
+    if (!opened) {
+      /* Callers may legally pass error == NULL; don't deref it for the
+       * trace line. */
+      if (error && *error)
+        FW_TRACE_DOC ("open FAILED: %s", (*error)->message);
+      else
+        FW_TRACE_DOC ("open FAILED (no error set)");
+      g_object_unref (doc);
+      return NULL;
+    }
   }
 
   FW_TRACE_DOC ("opened '%s': %d pages", path,
                 fw_document_get_page_count (doc));
   return doc;
+}
+
+FwDocument *
+fw_document_new_for_path (const char *path, GError **error)
+{
+  return fw_document_new_impl (path, NULL, error);
+}
+
+FwDocument *
+fw_document_new_for_path_with_password (const char *path,
+                                        const char *password,
+                                        GError **error)
+{
+  g_return_val_if_fail (path != NULL, NULL);
+  g_return_val_if_fail (password != NULL, NULL);
+  return fw_document_new_impl (path, password, error);
 }
