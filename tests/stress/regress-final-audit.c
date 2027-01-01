@@ -838,6 +838,37 @@ test_djvu_search_case_mapping (void)
   g_assert_cmpuint (found, >, 0);
 }
 
+/* Multi-word DjVu search (#70): the hidden-text collector must emit
+ * words space-separated, so a phrase spanning two words matches and
+ * the unspaced concatenation does not produce false hits. */
+static void
+test_djvu_search_multiword (void)
+{
+  g_autofree char *root = fw_test_corpus_root ();
+  g_autofree char *path = g_build_filename (root, "on-growth-and-form.djvu", NULL);
+  if (!g_file_test (path, G_FILE_TEST_EXISTS)) {
+    g_test_skip ("corpus .testfiles/on-growth-and-form.djvu not populated");
+    return;
+  }
+
+  g_autoptr (FwDocument) doc = open_doc (path);
+  int pages = MIN (fw_document_get_page_count (doc), 120);
+
+  guint phrase_hits = 0;
+  for (int page = 0; page < pages; page++) {
+    g_autoptr (GArray) hits = fw_document_search (doc, "surface tension", page);
+    phrase_hits += hits->len;
+  }
+  g_assert_cmpuint (phrase_hits, >, 0);
+
+  guint glued_hits = 0;
+  for (int page = 0; page < pages; page++) {
+    g_autoptr (GArray) hits = fw_document_search (doc, "surfacetension", page);
+    glued_hits += hits->len;
+  }
+  g_assert_cmpuint (glued_hits, ==, 0);
+}
+
 /* ── Harness ───────────────────────────────────────────────────────── */
 
 typedef struct {
@@ -898,6 +929,7 @@ main (int argc, char **argv)
                         test_sandbox_child);
   g_test_add_func ("/final-audit/wide-toc-cleanup", test_wide_toc_cleanup);
   g_test_add_func ("/final-audit/djvu-search-case-mapping", test_djvu_search_case_mapping);
+  g_test_add_func ("/final-audit/djvu-search-multiword", test_djvu_search_multiword);
   int status = g_test_run ();
   teardown ();
   return status;

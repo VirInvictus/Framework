@@ -38,11 +38,11 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | **Auto-Reload** | `GFileMonitor` watches the open fixed-layout document: recompile your LaTeX or Typst doc and Framework refreshes automatically, restoring exact scroll position. A write that momentarily leaves the file unreadable does not end the watching: Framework waits quietly and reopens on the next valid write. Reload can also be run by hand from the menu (Ctrl+Shift+O) in either reading mode. Print is available where a fixed-layout document is open; reflow windows show it disabled. (The reflow/WebKit path does not auto-re-watch yet.) |
 | **Document Properties** | Per-document metadata dialog (title, author, dates, format, page count, file size) backed by a `get_metadata` interface method. |
 | **Comic Layouts** | Manga mode (RTL nav), Webtoon mode (zero-gap continuous strip), and Facing Pages (two-up with cover standalone), composable, layout-anchor-preserving, and live-toggleable from the menu or F4/F5/F10. |
-| **Reflowable formats via WebKitGTK** | EPUB, MOBI/AZW3, FB2, TXT, and Markdown render through WebKitGTK real text reflow with reading fonts (three families bundled, including two accessibility-oriented ones), light/sepia/dark themes, and a reading-settings dialog with one-tap presets. The foliate-js-derived parsers (EPUB/MOBI/AZW3/FB2) and md4c (Markdown) feed stitched HTML to the WebView. Falls back to MuPDF fixed layout if an ebook won't parse. |
+| **Reflowable formats via WebKitGTK** | EPUB, MOBI/AZW3, FB2, TXT, and Markdown render through WebKitGTK real text reflow with reading fonts (three families bundled, including two accessibility-oriented ones), light/sepia/dark themes, and a reading-settings dialog with one-tap presets. The foliate-js-derived parsers (EPUB/MOBI/AZW3/FB2) and md4c (Markdown) feed stitched HTML to the WebView. EPUB, MOBI/AZW3, and FB2 fall back to MuPDF fixed layout if they won't parse; TXT and Markdown are reflow-only. |
 | **Publisher styles, kept in their place** | EPUB and KF8/AZW3 books render with their own stylesheets and de-obfuscated embedded fonts, toggleable live; when a dark theme is active, author-set light backgrounds and dark text get a lightness transform so publisher CSS never glares. Your reading theme and typography always win. |
-| **Reading progress for ebooks** | The header shows a live percentage while you read any reflow format, in the slot where fixed-layout documents show the page number (v0.83.0). |
-| **Comic metadata (ComicInfo.xml)** | Comics carrying a `ComicInfo.xml` sidecar fill Document Properties: series, number, volume, writer, penciller, publisher, genre (v0.83.0). |
-| **Distraction-free mode** | F12 hides the titlebar (and the TOC if open) without leaving the window; F11 fullscreen remains separate (v0.81.0). |
+| **Reading progress for ebooks** | The header shows a live percentage while you read any reflow format, in the slot where fixed-layout documents show the page number. |
+| **Comic metadata (ComicInfo.xml)** | Comics carrying a `ComicInfo.xml` sidecar fill Document Properties: series, number, volume, writer, penciller, publisher, genre. |
+| **Distraction-free mode** | F12 hides the titlebar (and the TOC if open) without leaving the window; F11 fullscreen remains separate. |
 
 ## Screenshots
 
@@ -107,7 +107,7 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 | Action | Shortcut |
 |--------|----------|
 | Toggle sidebar | F9 |
-| Fullscreen | F11 |
+| Fullscreen | F11 (Escape also exits, unless the search bar is open) |
 | Hide chrome | F12 |
 | Invert colors | Ctrl+I |
 | Rotate clockwise | Ctrl+R |
@@ -139,8 +139,6 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 
 | Action | Shortcut |
 |--------|----------|
-| Open file | Ctrl+O |
-| Print | Ctrl+P |
 | Copy selected text | Ctrl+C |
 | Close window | Ctrl+W |
 | Quit | Ctrl+Q |
@@ -150,10 +148,10 @@ I'm not pretending I came up with the architecture. Framework is a deliberate sy
 
 | Action | Shortcut |
 |--------|----------|
-| Turn page forward | Right, Page Down |
-| Turn page back | Left, Page Up |
-| Larger text | Ctrl+Plus, Ctrl+Scroll Up |
-| Smaller text | Ctrl+Minus, Ctrl+Scroll Down |
+| Turn page forward | Right, Page Down, End |
+| Turn page back | Left, Page Up, Home |
+| Larger text | Ctrl+Plus, Ctrl+= |
+| Smaller text | Ctrl+Minus |
 | Reset text size | Ctrl+0 |
 
 You can also drop a file directly onto the window to open it.
@@ -164,7 +162,7 @@ You can also drop a file directly onto the window to open it.
 
 | Dependency | Purpose |
 |------------|---------|
-| gtk4 (4.16+) | UI toolkit (plain GTK4; libadwaita dropped in v0.80.0) |
+| gtk4 (4.16+) | UI toolkit (plain GTK4; the app owns its stylesheet) |
 | mupdf (1.24+) | PDF / CBZ / CB7 / CBT / XPS rendering (and fallback ebook layout) |
 | djvulibre (3.5.28+) | DjVu rendering |
 | libarchive (3.6+) | CBR (RAR) decompression and EPUB (ZIP) reading |
@@ -222,7 +220,7 @@ framework book.djvu
 framework volume.cbz
 ```
 
-CBR archives are handled via `libarchive` (BSD-licensed), so RAR-compressed comics open natively without the libunrar licensing trap. The reflowable formats (EPUB, MOBI, AZW3, FB2, TXT, and Markdown) all render through WebKitGTK (Phase 17), the same engine Foliate uses: real text reflow with a serif reading font, light / sepia / dark themes, and live typography. The foliate-js-derived parsers (EPUB / MOBI / AZW3 / FB2) and the vendored md4c (Markdown) produce stitched HTML that the WebView renders; ebooks fall back to MuPDF's fixed layout if they won't parse. [Foliate](https://johnfactotum.github.io/foliate/) remains the more complete dedicated ebook reader.
+CBR archives are handled via `libarchive` (BSD-licensed), so RAR-compressed comics open natively without the libunrar licensing trap. The reflowable formats (EPUB, MOBI, AZW3, FB2, TXT, and Markdown) all render through WebKitGTK, the same engine Foliate uses: real text reflow with a serif reading font, light / sepia / dark themes, and live typography. The foliate-js-derived parsers (EPUB / MOBI / AZW3 / FB2) and the vendored md4c (Markdown) produce stitched HTML that the WebView renders; EPUB, MOBI/AZW3, and FB2 fall back to MuPDF's fixed layout if they won't parse, while TXT and Markdown are reflow-only. [Foliate](https://johnfactotum.github.io/foliate/) remains the more complete dedicated ebook reader.
 
 One document per window. Multiple files open multiple windows.
 
@@ -236,7 +234,7 @@ One document per window. Multiple files open multiple windows.
 
 ## Influences and borrowed techniques
 
-Every concrete pattern below names the upstream project, the file:line we studied, the Framework version it shipped in, and the source file where the borrow lives; the full chain of attribution, so anyone can audit the lineage. Per-technique attribution lives here; per-source-file SPDX headers stay `GPL-3.0-or-later` regardless of source.
+Every concrete pattern below names the upstream project, the file:line we studied, the Framework version it shipped in, and the source file where the borrow lives; the full chain of attribution, so anyone can audit the lineage. Per-source-file SPDX headers stay `GPL-3.0-or-later` regardless of source.
 
 The four projects in the opening "what this is" line (**SumatraPDF**, **zathura-pdf-mupdf** / **Zathura**, **YACReader**, and **Foliate**, with its parser library **foliate-js**) are the explicit foundations: I picked the parts I liked most and glued them into one viewer. **Sioyek**, **Plato**, **MComix**, **Komikku**, and **Calibre** contributed targeted patterns or design references on top of that. The reflow renderer is built on **md4c** (vendored) for Markdown.
 
@@ -283,7 +281,7 @@ Foliate is the serious GNOME ebook reader; foliate-js is its parser library. The
 - **FB2 walker** (v0.41.0; `src/fw-reflow-document-fb2.c`): FictionBook XML through libxml2; section nesting + inline styles + `<binary>` base64 images. C port of Foliate's fb2.js structural walk.
 - **Block-level pagination math** (v0.48.0–v0.75.0; **removed in v0.76.0**): viewport-driven block-level pagination. Pattern conceptually from Foliate's paginator.js. Removed with the block-model renderer in Phase 17.5; the WebKitGTK path delegates pagination to the web engine (CSS).
 - **WebKitGTK renderer for EPUB** (v0.68.0, Phase 17; `src/fw-webview.c`): Foliate renders EPUB by handing its content to a web engine rather than reconstructing layout itself, because EPUB is HTML and CSS underneath. Framework follows the same approach for EPUB, keeping the foliate-js-derived spine / manifest / NCX parsers and feeding their stitched-HTML output to a `WebKitWebView`. Every reflow format (EPUB, MOBI/AZW3, FB2, TXT, Markdown) renders through this path.
-- **Reading-position persistence** (v0.50.0; `src/fw-state.c`): first-block index of active page survives across sessions. Pattern from Foliate's reader.js.
+- **Reading-position persistence** (v0.50.0; `src/fw-state.c`): the saved reading position (anchor + scroll fraction, stored as `webview_pos` JSON for reflow documents) survives across sessions. Pattern from Foliate's reader.js.
 
 ### [Calibre](https://calibre-ebook.com/): *web-engine-for-ebooks design (Phase 17)*
 Copyright © Kovid Goyal et al. Licensed [GPL-3.0](https://github.com/kovidgoyal/calibre/blob/master/LICENSE.rst) (compatible).

@@ -15,6 +15,8 @@
 #include <gio/gio.h>
 
 #define PAGE_GAP 8
+/* Drags shorter than this (document points) are clicks, not selections. */
+#define SELECTION_MIN_DRAG 2.0
 
 
 struct _FwView {
@@ -415,6 +417,121 @@ page_crop_origin (FwView *self, double pw, double ph,
   if (out_full_h) *out_full_h = ph / h_factor;
 }
 
+/* ── Rotation coordinate mapping ─────────────────────────────────── */
+
+/* Positive rotation is CLOCKWISE on screen (verified against the MuPDF
+ * render stack: an unrotated ink bbox (x0,y0,x1,y1) rendered at rot=90
+ * lands at (H-y1, x0, H-y0, x1) in the swapped frame). Doc coordinates
+ * everywhere else in FwDocument are unrotated page points, top-left
+ * origin, while page_widths / page_heights lay out the ROTATED frame.
+ * These two helpers are the single source for doc-point <-> rotated-
+ * frame conversion; the widget mapping, overlay painting, hit reveal,
+ * and crop measurement all route through them so a rotation change
+ * can't leave one call site on the old math. */
+
+/* Map an unrotated doc point on `page` into the rotated display frame
+ * (pre-zoom, pre-crop point space). */
+static void
+doc_point_to_rotated (FwView *self, int page,
+                      double dx, double dy,
+                      double *out_rx, double *out_ry)
+{
+  double dw, dh;
+  fw_document_get_page_size (self->document, page, &dw, &dh);
+  switch (self->rotation) {
+  case 90:  *out_rx = dh - dy; *out_ry = dx;      break;
+  case 180: *out_rx = dw - dx; *out_ry = dh - dy; break;
+  case 270: *out_rx = dy;      *out_ry = dw - dx; break;
+  default:  *out_rx = dx;      *out_ry = dy;      break;
+  }
+}
+
+/* Inverse of doc_point_to_rotated. */
+static void
+rotated_point_to_doc (FwView *self, int page,
+                      double rx, double ry,
+                      double *out_dx, double *out_dy)
+{
+  double dw, dh;
+  fw_document_get_page_size (self->document, page, &dw, &dh);
+  switch (self->rotation) {
+  case 90:  *out_dx = ry;      *out_dy = dh - rx; break;
+  case 180: *out_dx = dw - rx; *out_dy = dh - ry; break;
+  case 270: *out_dx = dw - ry; *out_dy = rx;      break;
+  default:  *out_dx = rx;      *out_dy = ry;      break;
+  }
+}
+
+/* Rotate a doc-space rect into the display frame, normalizing so
+ * rx0 <= rx1 and ry0 <= ry1 (a rotation can swap the corner order).
+ * Rotation 0 is the identity, so every call site keeps its exact
+ * pre-rotation behavior. */
+static void
+doc_rect_to_rotated (FwView *self, int page,
+                     double x0, double y0, double x1, double y1,
+                     double *out_rx0, double *out_ry0,
+                     double *out_rx1, double *out_ry1)
+{
+  double ax, ay, bx, by;
+  doc_point_to_rotated (self, page, x0, y0, &ax, &ay);
+  doc_point_to_rotated (self, page, x1, y1, &bx, &by);
+  *out_rx0 = ax < bx ? ax : bx;
+  *out_ry0 = ay < by ? ay : by;
+  *out_rx1 = ax > bx ? ax : bx;
+  *out_ry1 = ay > by ? ay : by;
+}
+
+/* Measure the content bbox of the probe page (the current page, or
+ * page 0 before the first layout) and store it as fractional margins
+ * of the ROTATED display frame. The bbox arrives in unrotated doc
+ * coords, so it is rotated into the display frame before the division;
+ * dividing the raw bbox by rotated page dims (the old math) skewed the
+ * crop on every non-zero rotation. Sets crop_fractions_valid when the
+ * backend has a bbox; leaves it FALSE otherwise so layout and snapshot
+ * fall back to full-page rendering. */
+static void
+measure_crop_margins (FwView *self)
+{
+  self->crop_fractions_valid = FALSE;
+  if (!self->document || self->page_count == 0)
+    return;
+
+  int probe_page = fw_view_get_current_page (self);
+  if (probe_page < 0 || probe_page >= self->page_count)
+    probe_page = 0;
+
+  double bx0, by0, bx1, by1;
+  if (!fw_document_get_content_bbox (self->document, probe_page,
+                                     &bx0, &by0, &bx1, &by1)) {
+    FW_TRACE_VIEW ("crop-margins: backend has no content bbox");
+    return;
+  }
+
+  double dw, dh;
+  fw_document_get_page_size (self->document, probe_page, &dw, &dh);
+  double full_w = (self->rotation == 90 || self->rotation == 270) ? dh : dw;
+  double full_h = (self->rotation == 90 || self->rotation == 270) ? dw : dh;
+  if (full_w <= 0 || full_h <= 0)
+    return;
+
+  double rx0, ry0, rx1, ry1;
+  doc_rect_to_rotated (self, probe_page, bx0, by0, bx1, by1,
+                       &rx0, &ry0, &rx1, &ry1);
+
+  self->crop_l_frac = rx0 / full_w;
+  self->crop_r_frac = (full_w - rx1) / full_w;
+  self->crop_t_frac = ry0 / full_h;
+  self->crop_b_frac = (full_h - ry1) / full_h;
+  if (self->crop_l_frac < 0) self->crop_l_frac = 0;
+  if (self->crop_r_frac < 0) self->crop_r_frac = 0;
+  if (self->crop_t_frac < 0) self->crop_t_frac = 0;
+  if (self->crop_b_frac < 0) self->crop_b_frac = 0;
+  self->crop_fractions_valid = TRUE;
+  FW_TRACE_VIEW ("crop-margins: l=%.3f r=%.3f t=%.3f b=%.3f",
+                  self->crop_l_frac, self->crop_r_frac,
+                  self->crop_t_frac, self->crop_b_frac);
+}
+
 /* Hue-preserving lightness inversion (Phase 11 Tier 2), shared by the
  * page pass and the loupe.
  *
@@ -645,6 +762,10 @@ fw_view_measure (GtkWidget      *widget,
   if (orientation == GTK_ORIENTATION_HORIZONTAL) {
     *minimum = 100;
     *natural = (int) self->max_width;
+    /* GTK4 requires natural >= minimum; an empty view or a tiny
+     * max_width must not report below the minimum. */
+    if (*natural < *minimum)
+      *natural = *minimum;
   } else {
     /* As a scrollable widget, report minimum = 0 so the scrolled window
      * can make us smaller than the content. */
@@ -792,10 +913,16 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         const FwSearchHit *hit = &hits[h];
         if (hit->page != i)
           continue;
-        float hx = (float) (x + hit->x0 * self->zoom - off_x);
-        float hy = (float) (y + hit->y0 * self->zoom - off_y);
-        float hw = (float) ((hit->x1 - hit->x0) * self->zoom);
-        float hh = (float) ((hit->y1 - hit->y0) * self->zoom);
+        /* Hits are doc-space rects: rotate into the display frame
+         * before scaling and applying the crop shift. */
+        double rx0, ry0, rx1, ry1;
+        doc_rect_to_rotated (self, i,
+                             hit->x0, hit->y0, hit->x1, hit->y1,
+                             &rx0, &ry0, &rx1, &ry1);
+        float hx = (float) (x + rx0 * self->zoom - off_x);
+        float hy = (float) (y + ry0 * self->zoom - off_y);
+        float hw = (float) ((rx1 - rx0) * self->zoom);
+        float hh = (float) ((ry1 - ry0) * self->zoom);
         if (hw <= 0 || hh <= 0)
           continue;
         graphene_rect_t hr = GRAPHENE_RECT_INIT (hx, hy, hw, hh);
@@ -818,10 +945,14 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
       if (self->sel_quads && self->sel_quads->len > 0) {
         for (guint q = 0; q < self->sel_quads->len; q++) {
           FwRect r = g_array_index (self->sel_quads, FwRect, q);
-          float qx = (float) (x + r.x0 * self->zoom - off_x);
-          float qy = (float) (y + r.y0 * self->zoom - off_y);
-          float qw = (float) ((r.x1 - r.x0) * self->zoom);
-          float qh = (float) ((r.y1 - r.y0) * self->zoom);
+          double rx0, ry0, rx1, ry1;
+          doc_rect_to_rotated (self, i,
+                               r.x0, r.y0, r.x1, r.y1,
+                               &rx0, &ry0, &rx1, &ry1);
+          float qx = (float) (x + rx0 * self->zoom - off_x);
+          float qy = (float) (y + ry0 * self->zoom - off_y);
+          float qw = (float) ((rx1 - rx0) * self->zoom);
+          float qh = (float) ((ry1 - ry0) * self->zoom);
           if (qw > 0 && qh > 0) {
             graphene_rect_t qr = GRAPHENE_RECT_INIT (qx, qy, qw, qh);
             gtk_snapshot_append_color (snapshot, &sel_color, &qr);
@@ -832,10 +963,13 @@ fw_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
         double sy0 = self->sel_y0 < self->sel_y1 ? self->sel_y0 : self->sel_y1;
         double sx1 = self->sel_x0 > self->sel_x1 ? self->sel_x0 : self->sel_x1;
         double sy1 = self->sel_y0 > self->sel_y1 ? self->sel_y0 : self->sel_y1;
-        float sel_wx = (float) (x + sx0 * self->zoom - off_x);
-        float sel_wy = (float) (y + sy0 * self->zoom - off_y);
-        float sel_ww = (float) ((sx1 - sx0) * self->zoom);
-        float sel_wh = (float) ((sy1 - sy0) * self->zoom);
+        double rx0, ry0, rx1, ry1;
+        doc_rect_to_rotated (self, i, sx0, sy0, sx1, sy1,
+                             &rx0, &ry0, &rx1, &ry1);
+        float sel_wx = (float) (x + rx0 * self->zoom - off_x);
+        float sel_wy = (float) (y + ry0 * self->zoom - off_y);
+        float sel_ww = (float) ((rx1 - rx0) * self->zoom);
+        float sel_wh = (float) ((ry1 - ry0) * self->zoom);
         if (sel_ww > 0 && sel_wh > 0) {
           graphene_rect_t sel_rect = GRAPHENE_RECT_INIT (
             sel_wx, sel_wy, sel_ww, sel_wh);
@@ -1079,14 +1213,16 @@ fw_view_widget_to_doc (FwView *self, double widget_x, double widget_y,
     if (rel_x < 0 || rel_x > pw || rel_y < 0 || rel_y > ph)
       continue;  /* may be the other half of a pair */
 
-    /* Convert from zoomed pixels to document points, adding the crop
-     * origin back: the on-screen content rect sits at -off, so a hit
-     * at rel_x corresponds to rel_x + off_x in full-page doc coords. */
+    /* Convert from zoomed pixels to document points: add the crop
+     * origin back (the on-screen content rect sits at -off, so a hit
+     * at rel_x corresponds to rel_x + off_x in the full rotated
+     * frame), unscale the zoom, then un-rotate into doc coords. */
     double off_x = 0, off_y = 0;
     page_crop_origin (self, pw, ph, &off_x, &off_y, NULL, NULL);
     if (out_page)  *out_page  = i;
-    if (out_doc_x) *out_doc_x = (rel_x + off_x) / self->zoom;
-    if (out_doc_y) *out_doc_y = (rel_y + off_y) / self->zoom;
+    double rx = (rel_x + off_x) / self->zoom;
+    double ry = (rel_y + off_y) / self->zoom;
+    rotated_point_to_doc (self, i, rx, ry, out_doc_x, out_doc_y);
     return TRUE;
   }
 
@@ -1177,7 +1313,31 @@ on_drag_end (GtkGestureDrag *gesture, double offset_x, double offset_y,
 
   self->selecting = FALSE;
 
-  /* Normalize selection rect (ensure x0<x1, y0<y1) */
+  /* A plain click (start == end) is not a selection: clear it. Handing
+   * a zero-area rect to get_text makes DjVu fall back to whole-page
+   * text, silently filling the selection with the entire page on every
+   * stray click. */
+  double dx = self->sel_x1 - self->sel_x0;
+  double dy = self->sel_y1 - self->sel_y0;
+  if (dx < 0) dx = -dx;
+  if (dy < 0) dy = -dy;
+  if (dx < SELECTION_MIN_DRAG && dy < SELECTION_MIN_DRAG) {
+    self->sel_page = -1;
+    g_clear_pointer (&self->selected_text, g_free);
+    if (self->sel_quads) {
+      g_array_unref (self->sel_quads);
+      self->sel_quads = NULL;
+    }
+    gtk_widget_queue_draw (GTK_WIDGET (self));
+    return;
+  }
+
+  /* Text copy uses a normalized rect: the DjVu backend treats an
+   * inverted rect as "no area" and falls back to the whole page, and
+   * the copied characters are the same either way. The quads keep the
+   * ordered drag endpoints (MuPDF's highlight/copy contract), so the
+   * released highlight matches the live drag on reverse-diagonal
+   * selections instead of flipping to a TL->BR box. */
   double x0 = self->sel_x0 < self->sel_x1 ? self->sel_x0 : self->sel_x1;
   double y0 = self->sel_y0 < self->sel_y1 ? self->sel_y0 : self->sel_y1;
   double x1 = self->sel_x0 > self->sel_x1 ? self->sel_x0 : self->sel_x1;
@@ -1193,7 +1353,8 @@ on_drag_end (GtkGestureDrag *gesture, double offset_x, double offset_y,
     self->sel_quads = NULL;
   }
   self->sel_quads = fw_document_get_selection_quads (
-    self->document, self->sel_page, x0, y0, x1, y1);
+    self->document, self->sel_page,
+    self->sel_x0, self->sel_y0, self->sel_x1, self->sel_y1);
 
   FW_TRACE_VIEW ("drag end: page=%d rect=(%.1f,%.1f)-(%.1f,%.1f) text=%s quads=%u",
                   self->sel_page, x0, y0, x1, y1,
@@ -1412,6 +1573,17 @@ fw_view_set_document (FwView *self, FwDocument *document, FwCache *cache)
 
   FW_TRACE_VIEW ("set_document: pages=%d", self->page_count);
   recompute_layout (self);
+  /* When the setting is already active, measure the new document right
+   * away so an open, switch, or auto-reload starts cropped instead of
+   * staying uncropped until the user toggles the setting. This runs
+   * strictly after recompute_layout: the probe walks the y-offset and
+   * pair arrays, and measuring earlier would index the previous
+   * document's arrays with the new page count. The second layout pass
+   * applies the measured fractions. */
+  if (self->crop_margins && document) {
+    measure_crop_margins (self);
+    recompute_layout (self);
+  }
   update_cache_priority (self);
 }
 
@@ -1534,6 +1706,14 @@ fw_view_fit_width_zoom (FwView *self, int viewport_w)
   if (basis <= 0)
     return 1.0;
 
+  /* With margin-crop active, fit the visible content width, not the
+   * full page: the layout only shows the (1 - l - r) center band. */
+  if (self->crop_margins && self->crop_fractions_valid) {
+    double w_factor = 1.0 - self->crop_l_frac - self->crop_r_frac;
+    if (w_factor > 0.1)
+      basis *= w_factor;
+  }
+
   return (double) viewport_w / basis;
 }
 
@@ -1647,8 +1827,24 @@ fw_view_set_rotation (FwView *self, int rotation)
     return;
 
   FW_TRACE_VIEW ("set_rotation: %d → %d", self->rotation, rotation);
+
+  /* Page heights change across a rotation (90/270 swap them), so a raw
+   * scroll_y would land on a different page: anchor the scroll the same
+   * way zoom and crop do. */
+  FwScrollAnchor anchor = capture_scroll_anchor (self);
+
   self->rotation = rotation;
+
+  /* Crop fractions were measured in the previous rotation's frame;
+   * turning the page remaps every side margin, so re-measure from the
+   * content bbox when cropping is active. */
+  if (self->crop_margins && self->crop_fractions_valid && self->document)
+    measure_crop_margins (self);
+
   recompute_layout (self);
+
+  restore_scroll_anchor (self, anchor);
+  update_cache_priority (self);
 }
 
 const char *
@@ -1741,7 +1937,13 @@ fw_view_reveal_active_hit (FwView *self)
   if (widget_h <= 0)
     widget_h = 700;
 
-  double hit_y = self->page_y_offsets[hit->page] + hit->y0 * self->zoom;
+  /* Hits are doc-space rects; reveal the rotated position the overlay
+   * actually paints. */
+  double rx0, ry0, rx1, ry1;
+  doc_rect_to_rotated (self, hit->page,
+                       hit->x0, hit->y0, hit->x1, hit->y1,
+                       &rx0, &ry0, &rx1, &ry1);
+  double hit_y = self->page_y_offsets[hit->page] + ry0 * self->zoom;
   /* The overlays paint at the crop-shifted position, so the reveal
    * anchor must shift the same way. */
   {
@@ -1775,7 +1977,7 @@ fw_view_reveal_active_hit (FwView *self)
     double off_x = 0, off_y = 0;
     page_crop_origin (self, pw, ph, &off_x, &off_y, NULL, NULL);
     double hit_x = page_widget_x (self, hit->page, widget_w, scroll_x)
-                 + hit->x0 * self->zoom - off_x + scroll_x;
+                 + rx0 * self->zoom - off_x + scroll_x;
     double hadj_val = scroll_x;
     double hadj_size = gtk_adjustment_get_page_size (self->hadjustment);
     if (hit_x < hadj_val || hit_x > hadj_val + hadj_size) {
@@ -2007,43 +2209,13 @@ on_crop_setting_changed (GSettings *settings, const char *key, gpointer user_dat
   FwScrollAnchor anchor = capture_scroll_anchor (self);
 
   if (enabled && self->document) {
-    /* Snapshot the current visible page's content bbox; convert to
-     * fractional margins relative to the full page size. Applied
-     * uniformly to every page (assumption: most docs have consistent
-     * margins across pages). If the backend doesn't support stext
-     * (DjVu, CBR) or the page has no text, leave fractions invalid
-     * — the snapshot/layout paths fall back to full-page rendering. */
-    int probe_page = self->page_count > 0
-      ? fw_view_get_current_page (self) : -1;
-    if (probe_page < 0 || probe_page >= self->page_count)
-      probe_page = 0;
-
-    double bx0, by0, bx1, by1;
-    if (fw_document_get_content_bbox (self->document, probe_page,
-                                       &bx0, &by0, &bx1, &by1)) {
-      double pw, ph;
-      fw_document_get_page_size (self->document, probe_page, &pw, &ph);
-      if (self->rotation == 90 || self->rotation == 270) {
-        double tmp = pw; pw = ph; ph = tmp;
-      }
-      if (pw > 0 && ph > 0) {
-        self->crop_l_frac = bx0 / pw;
-        self->crop_r_frac = (pw - bx1) / pw;
-        self->crop_t_frac = by0 / ph;
-        self->crop_b_frac = (ph - by1) / ph;
-        if (self->crop_l_frac < 0) self->crop_l_frac = 0;
-        if (self->crop_r_frac < 0) self->crop_r_frac = 0;
-        if (self->crop_t_frac < 0) self->crop_t_frac = 0;
-        if (self->crop_b_frac < 0) self->crop_b_frac = 0;
-        self->crop_fractions_valid = TRUE;
-        FW_TRACE_VIEW ("crop-margins on: l=%.3f r=%.3f t=%.3f b=%.3f",
-                        self->crop_l_frac, self->crop_r_frac,
-                        self->crop_t_frac, self->crop_b_frac);
-      }
-    } else {
-      self->crop_fractions_valid = FALSE;
-      FW_TRACE_VIEW ("crop-margins on: backend has no content bbox");
-    }
+    /* Measure the visible page's content bbox into fractional margins
+     * of the rotated display frame. Applied uniformly to every page
+     * (assumption: most docs have consistent margins across pages). If
+     * the backend doesn't support stext (DjVu, CBR) or the page has no
+     * text, the fractions stay invalid and the snapshot/layout paths
+     * fall back to full-page rendering. */
+    measure_crop_margins (self);
   } else {
     self->crop_fractions_valid = FALSE;
     FW_TRACE_VIEW ("crop-margins off");

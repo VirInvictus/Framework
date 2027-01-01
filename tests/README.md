@@ -42,15 +42,15 @@ filenames just have to match. Missing samples are skipped with
   `regress-final-audit`, `regress-webview-anchor`, `regress-selftest`,
   `stress-reflow`) in the required-check job, and the display-optional
   nets' GTK/WebKit cases again under Xvfb in the `display-backed net
-  (Xvfb)` job (`regress-window-seams` stays out of that job; see
-  above).
+  (Xvfb)` job (`regress-window-seams` stays out of that job; see the
+  display-requirements list below).
 
 To use a corpus elsewhere on disk (for example your full library, for a
 heavier memory-pressure soak), set `FW_TEST_CORPUS_ROOT` to a directory
 containing files with these names. The variable is read per invocation
-at runtime (`g_getenv`) by every corpus-consuming target — including
+at runtime (`g_getenv`) by every corpus-consuming target, including
 the argv-driven trio, since the v1.0.9 Meson registration passes no
-frozen path — so no reconfigure is needed; the fallback is the repo's
+frozen path, so no reconfigure is needed; the fallback is the repo's
 `.testfiles/`.
 
 ## Building and running
@@ -86,34 +86,40 @@ meson test -C builddir stress-scrub-effective-java
 meson test -C builddir regress-phase20 regress-final-audit \
     regress-webview-anchor regress-selftest stress-reflow
 
-# The full suite (everything registered; corpus + display needed for
-# the five targets above):
+# The full suite (everything registered; the corpus five need corpus
+# files, the display nets want a display):
 meson test -C builddir
 ```
 
 Display requirements, next to each name:
 
-- **Corpus + GTK display** (`gtk_init()` hard-fails without a
-  display): `stress-scrub-effective-java`,
+- **Corpus required, display-optional**:
+  `stress-scrub-effective-java`,
   `stress-zoom-storm-effective-java`,
   `stress-search-cache-effective-java`, `stress-multidoc`,
-  `stress-corpus-soak`.
-- **Corpus-free, display-optional** — `stress-reflow` (runs
+  `stress-corpus-soak`. The cache-only binaries never create widgets;
+  they start with `gtk_init_check()` and continue headless (v1.0.17;
+  they used to abort on a bare `gtk_init()`).
+- **Corpus-free, display-optional**: `stress-reflow` (runs
   everywhere; its corpus samples skip cleanly when absent),
   `regress-final-audit` (synthetic documents; skips the DjVu case
   without the corpus file), `regress-selftest` (strips the display
   variables itself and spawns the real binary headless).
-- **Corpus-free, display-optional with two display caveats** —
+- **Corpus-free, display-optional with two display caveats**:
   `regress-phase20` and `regress-webview-anchor` run their source-pin
   and non-display cases everywhere; the GTK/WebKit cases run when a
   display exists and skip cleanly without one. GTK's Vulkan renderer
   aborts on a headless Wayland compositor, so run those there with
   `GSK_RENDERER=cairo`; and WebKit's modifier-key query needs a
   display with an actual keyboard seat (Xvfb and real sessions have
-  one; headless Wayland compositors do not — the window-seam case
-  skips its reflow half without one). CI runs the GTK/WebKit cases
-  under Xvfb in the `display-backed net (Xvfb)` job, where a missing
-  display is a failed precondition instead of a green skip.
+  one; headless Wayland compositors do not). CI runs the GTK/WebKit
+  cases under Xvfb in the `display-backed net (Xvfb)` job, where a
+  missing display is a failed precondition instead of a green skip.
+- **Display, seat for the reflow half** (`regress-window-seams`):
+  the fixed-layout half runs under any GTK display; the WebKit-based
+  reflow half needs a keyboard seat and skips on seatless displays.
+  It is not in CI's Xvfb job (WebKit crashes inside the Actions
+  docker container); run it on a desktop session.
 
 ### What each registered net pins
 
@@ -129,8 +135,8 @@ Display requirements, next to each name:
   the `WebKitWebView` (`fw-webview.c`) and is verified by running the
   app rather than here.
 - `regress-phase20`: CBR cancel-generation semantics, the
-  search-indicator clear, ComicInfo paths, search and comic-probe
-  cancellation, the v1.0.7 byte-cap slot trim, the fw-state corrupt-
+  search-indicator clear, ComicInfo paths, the CBR probe's
+  close-only cancellation contract (scrubbing must not kill it), the v1.0.7 byte-cap slot trim, the fw-state corrupt-
   entry guards, the on-save cap and legacy-key tolerance, the sidebar
   filter reveal, and the search-label format. The state checks isolate
   `XDG_DATA_HOME`; the redraw/sidebar checks need a display and skip
@@ -144,9 +150,11 @@ Display requirements, next to each name:
 - `regress-final-audit`: the 2026-09-13 final-audit fixes and their
   tracker follow-up (PDF metadata clamp, DjVu lock discipline, MOBI
   INDX zero-length and fixed-count guards).
-- `regress-webview-anchor`: the reading-position restore policy —
+- `regress-webview-anchor`: the reading-position restore policy:
   source inspection plus a real-WebKit integration net (anchor pick,
-  three restore routes, vanished-anchor fallback, reflow Home).
+  three restore routes, vanished-anchor fallback, reflow Home,
+  webview disposal during the async filter compile, and stale queued
+  jumps dropped across loads).
 - `regress-selftest`: the headless smoke gate (`--self-test`): valid
   input passes, a missing file exits 1, with display variables
   stripped.

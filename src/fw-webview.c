@@ -49,6 +49,9 @@ struct _FwWebView {
   gboolean           filter_ready;    /* remote-block filter attached (or
                                        * failed to compile — either way,
                                        * loads may proceed) */
+  GCancellable      *filter_cancellable; /* cancelled at dispose so the
+                                       * async filter compile can't
+                                       * outlive the widget's web view */
   char              *pending_html;    /* held while filter_ready is FALSE:
                                        * html + table refs queued until the
                                        * async content filter has been
@@ -538,13 +541,25 @@ static void
 on_filter_saved (GObject *src, GAsyncResult *res, gpointer user_data)
 {
   FwWebView *self = FW_WEBVIEW (user_data);
-  WebKitUserContentManager *ucm =
-    webkit_web_view_get_user_content_manager (self->web);
   g_autoptr (GError) err = NULL;
   WebKitUserContentFilter *filter =
     webkit_user_content_filter_store_save_finish (
       WEBKIT_USER_CONTENT_FILTER_STORE (src), res, &err);
+
+  /* The widget may have been disposed while the compile ran (a window
+   * closed right after launch): self->web is NULL then, and there is
+   * nothing left to attach the filter to or to flush. The strong ref we
+   * hold keeps the object memory-valid; just release it. */
+  if (!self->web) {
+    if (filter)
+      webkit_user_content_filter_unref (filter);
+    g_object_unref (self);
+    return;
+  }
+
   if (filter) {
+    WebKitUserContentManager *ucm =
+      webkit_web_view_get_user_content_manager (self->web);
     webkit_user_content_manager_add_filter (ucm, filter);
     webkit_user_content_filter_unref (filter);
   } else {
@@ -570,6 +585,8 @@ on_filter_saved (GObject *src, GAsyncResult *res, gpointer user_data)
     char *style    = g_steal_pointer (&self->pending_style);
     char *pub      = g_steal_pointer (&self->pending_pub);
     char *dark     = g_steal_pointer (&self->pending_dark);
+    gboolean start  = self->pending_start;
+    gboolean end    = self->pending_end;
 
     fw_webview_load_html (self, html, images, resources);
 
@@ -578,6 +595,8 @@ on_filter_saved (GObject *src, GAsyncResult *res, gpointer user_data)
     self->pending_style    = style;
     self->pending_pub      = pub;
     self->pending_dark     = dark;
+    self->pending_start    = start;
+    self->pending_end      = end;
     g_free (html);
     if (images)    g_hash_table_unref (images);
     if (resources) g_hash_table_unref (resources);
@@ -594,10 +613,13 @@ install_remote_block_filter (FwWebView *self)
   g_mkdir_with_parents (dir, 0700);
   WebKitUserContentFilterStore *store =
     webkit_user_content_filter_store_new (dir);
+  /* Dispose cancels this so a webview closed mid-compile doesn't leave
+   * on_filter_saved poking at a detached WebKitWebView. */
+  self->filter_cancellable = g_cancellable_new ();
   g_autoptr (GBytes) rules =
     g_bytes_new_static (REMOTE_BLOCK_RULES, sizeof (REMOTE_BLOCK_RULES) - 1);
   webkit_user_content_filter_store_save (
-    store, "fw-block-remote", rules, NULL,
+    store, "fw-block-remote", rules, self->filter_cancellable,
     on_filter_saved, g_object_ref (self));
   g_object_unref (store);
 }
@@ -618,6 +640,8 @@ fw_webview_dispose (GObject *object)
 {
   FwWebView *self = FW_WEBVIEW (object);
   registry_remove (self);
+  g_cancellable_cancel (self->filter_cancellable);
+  g_clear_object (&self->filter_cancellable);
   g_clear_pointer (&self->images, g_hash_table_unref);
   g_clear_pointer (&self->resources, g_hash_table_unref);
   self->pending_start = FALSE;
@@ -757,6 +781,20 @@ fw_webview_load_html (FwWebView *self, const char *html, GHashTable *images,
 {
   g_return_if_fail (FW_IS_WEBVIEW (self));
   g_return_if_fail (html != NULL);
+
+  /* Every new load invalidates the previous document's queued jumps and
+   * progress: a pending_start/end/anchor/position queued for document A
+   * (or for a failed open's empty-page load) must not fire on document
+   * B, and a stale last_fraction/hit_count must not leak into the new
+   * document's header. Anything the caller queues AFTER this call
+   * (while !filter_ready or !load_done) still belongs to the new load
+   * and survives. */
+  self->pending_start = FALSE;
+  self->pending_end = FALSE;
+  g_clear_pointer (&self->pending_anchor, g_free);
+  g_clear_pointer (&self->pending_position, g_free);
+  self->last_fraction = 0.0;
+  self->hit_count = 0;
 
   /* The remote-block filter compiles asynchronously; until its callback
    * lands, queue the load instead of starting it, so no http(s)://

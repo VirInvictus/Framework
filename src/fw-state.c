@@ -140,13 +140,14 @@ evict_over_cap (JsonObject *obj)
 {
   GList *members = json_object_get_members (obj);
   guint count = g_list_length (members);
-  g_list_free (members);
-  if (count <= MAX_ENTRIES)
+  if (count <= MAX_ENTRIES) {
+    g_list_free (members);
     return FALSE;
+  }
 
   GArray *entries = g_array_sized_new (FALSE, FALSE, sizeof (LruEntry),
                                        count);
-  for (GList *l = json_object_get_members (obj); l; l = l->next) {
+  for (GList *l = members; l; l = l->next) {
     const char *key = l->data;
     JsonObject *e = entry_or_null (obj, key);
     const char *ts = e
@@ -159,6 +160,7 @@ evict_over_cap (JsonObject *obj)
     }
     g_array_append_val (entries, slot);
   }
+  g_list_free (members);
 
   /* Sort ascending by timestamp — oldest first; drop the front until
    * we're at the cap. */

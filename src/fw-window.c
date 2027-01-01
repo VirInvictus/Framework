@@ -899,6 +899,10 @@ static void act_rotate_cw (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
   FwWindow *w = d;
+  /* Rotating an empty or reflow window only mutates the carried state;
+   * the next fixed-layout open would then start rotated. */
+  if (!w->document)
+    return;
   set_rotation (w, w->rotation + 90);
 }
 
@@ -906,6 +910,8 @@ static void act_rotate_ccw (GSimpleAction *a, GVariant *p, gpointer d)
 {
   (void)a;(void)p;
   FwWindow *w = d;
+  if (!w->document)
+    return;
   set_rotation (w, w->rotation - 90);
 }
 
@@ -1588,7 +1594,13 @@ static void act_properties (GSimpleAction *a, GVariant *p, gpointer d)
       add_property_row (rdoc, "Title",     g_hash_table_lookup (rmeta, "title"));
       add_property_row (rdoc, "Author",    g_hash_table_lookup (rmeta, "author"));
       add_property_row (rdoc, "Publisher", g_hash_table_lookup (rmeta, "publisher"));
-      add_property_row (rdoc, "Language",  g_hash_table_lookup (rmeta, "language"));
+      /* Reflow backends store the language under "lang" (EPUB dc:language,
+       * FB2 lang attribute, MOBI EXTH 524); accept "language" as a
+       * fallback in case a backend ever switches spelling. */
+      const char *rlang = g_hash_table_lookup (rmeta, "lang");
+      if (!rlang)
+        rlang = g_hash_table_lookup (rmeta, "language");
+      add_property_row (rdoc, "Language",  rlang);
       add_property_row (rdoc, "Format",    g_hash_table_lookup (rmeta, "format"));
     }
     GtkListBox *rfile = fw_pref_group (rpage, "File", NULL);
@@ -2409,6 +2421,12 @@ apply_fit_width_tick (GtkWidget *widget, GdkFrameClock *clock,
   (void) clock;
   FwWindow *self = FW_WINDOW (user_data);
 
+  /* The document can go away before the first layout frame (switch to
+   * reflow/empty); without this guard the tick spins forever on an
+   * unallocated scrolled window. */
+  if (!self->document)
+    return G_SOURCE_REMOVE;
+
   int vw = gtk_widget_get_width (GTK_WIDGET (self->scroll));
   if (vw <= 0)
     return G_SOURCE_CONTINUE;  /* not allocated yet, try next frame */
@@ -2488,6 +2506,12 @@ restore_state_tick (GtkWidget *widget, GdkFrameClock *clock,
 {
   (void) clock; (void) widget;
   FwWindow *self = FW_WINDOW (user_data);
+
+  /* The document can go away before the first layout frame (switch to
+   * reflow/empty); without this guard the tick spins forever on an
+   * upper that never grows. */
+  if (!self->document)
+    return G_SOURCE_REMOVE;
 
   GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (self->scroll);
   if (!vadj)
@@ -2703,19 +2727,24 @@ fw_window_close_active_document (FwWindow *self)
   if (self->view)
     fw_view_set_document (self->view, NULL, NULL);
   fw_search_set_document (self->search, NULL);
+  /* Drop the reflow document and clear the WebView's search state
+   * BEFORE the label update: the label reads the live hit count, so a
+   * stale reflow count must be gone by the time it runs. */
+  g_clear_object (&self->reflow_doc);
+  if (self->webview)
+    fw_webview_clear_search (self->webview);
   if (self->search_entry)
     gtk_editable_set_text (GTK_EDITABLE (self->search_entry), "");
   update_search_count_label (self);
   fw_sidebar_set_toc (self->sidebar, NULL);
   fw_reflow_sidebar_set_toc (self->reflow_sidebar, NULL);
 
-  if (self->webview && self->reflow_doc != NULL) {
+  if (self->webview) {
     /* Clear the WebView's content and drop the image/resource-table
      * refs so the next document doesn't pick up stale URIs. */
     fw_webview_load_html (self->webview, "<html><body></body></html>",
                           NULL, NULL);
   }
-    g_clear_object (&self->reflow_doc);
 
   g_clear_pointer (&self->file_path, g_free);
 }
@@ -3106,6 +3135,13 @@ fw_window_open_file (FwWindow *self, const char *path)
    * scrolls, which is the "pages don't render on open" bug. */
   if (saved) {
     self->rotation = saved->rotation;
+    /* Tell the view directly (NOT via the set_rotation helper: that
+     * bumps the cache generation, and set_zoom below does its own
+     * fw_cache_start — a second call here would stale the workers
+     * set_zoom just submitted). Without this, the view lays out with
+     * the previous document's rotation while the cache renders the
+     * saved one. */
+    fw_view_set_rotation (self->view, saved->rotation);
     set_zoom (self, saved->zoom_level);
     /* Resume fit tracking from the persisted mode so fit-width /
      * fit-page keep following window resizes after a reopen. Older
@@ -3119,6 +3155,14 @@ fw_window_open_file (FwWindow *self, const char *path)
       self->fit_page_active = TRUE;
     self->current_page = saved->page;
   } else {
+    /* A document with no saved state starts upright: self->rotation and
+     * the view's rotation carry over from whatever was open (or from a
+     * Ctrl+R pressed in an empty window) otherwise. Reset BEFORE
+     * set_zoom: set_zoom starts the cache at self->rotation, and a
+     * stale rotation here would submit rotated renders into an
+     * upright layout. */
+    self->rotation = 0;
+    fw_view_set_rotation (self->view, 0);
     set_zoom (self, 1.0);
     self->current_page = 0;
   }

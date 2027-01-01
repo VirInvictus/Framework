@@ -564,6 +564,70 @@ test_home_goes_to_start (void)
   fixture_free (f);
 }
 
+/* Disposing the webview while the async remote-block filter compile is
+ * still in flight must not touch the detached WebKitWebView (#73): the
+ * callback sees the NULL web and bails. g_test makes criticals fatal,
+ * so any G_IS_OBJECT complaint or use-after-free aborts this test. */
+static void
+test_dispose_before_filter_saved (void)
+{
+  if (!have_display)
+    {
+      g_test_skip ("GTK display unavailable");
+      return;
+    }
+
+  FwWebView *view = FW_WEBVIEW (g_object_ref_sink (fw_webview_new ()));
+  /* No pump between construction and dispose: the filter store save is
+   * still pending when the widget goes away. */
+  g_object_run_dispose (G_OBJECT (view));
+  /* Give the queued callback its delivery tick (the save answers from
+   * the on-disk compile cache after the first ever run; give a cold
+   * compile up to ~10 s). */
+  for (int i = 0; i < 100; i++)
+    {
+      while (g_main_context_pending (g_main_context_default ()))
+        g_main_context_iteration (g_main_context_default (), FALSE);
+      g_usleep (100000);
+    }
+  g_object_unref (view);
+}
+
+/* A jump queued for document A must not fire on document B (#73):
+ * load_html drops the previous load's queued jumps, while a jump
+ * queued after the new load_html still belongs to the new document. */
+static void
+test_load_html_clears_stale_pending (void)
+{
+  if (!have_display)
+    {
+      g_test_skip ("GTK display unavailable");
+      return;
+    }
+  Fixture *f = fixture_new ();
+  char *html = build_fixture ();
+
+  /* Reload: load_done drops back to FALSE, so the End jump below
+   * queues for the previous load generation. */
+  fw_webview_load_html (f->view, html, NULL, NULL);
+  fw_webview_scroll_to_end (f->view);
+  /* The second load must drop that stale queued jump; the reader
+     settles at the top, not at the bottom of the old document. */
+  fw_webview_load_html (f->view, html, NULL, NULL);
+  g_free (html);
+
+  f->load_done = FALSE;
+  if (!wait_until (fixture_loaded, f, 20000))
+    {
+      g_test_fail ();
+      g_test_message ("final document never finished loading");
+      fixture_free (f);
+      return;
+    }
+  wait_scroll (f->view, 0.0, 100.0, 5000);
+  fixture_free (f);
+}
+
 /* A Home arriving while the load is still pending queues up and lands
  * at the start once the document finishes. */
 static void
@@ -604,11 +668,20 @@ int
 main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
+  /* WebKit uses the program name for its sandboxed media-key directory;
+   * with no prgname the bwrap bind source doesn't exist and every
+   * WebKitWebView spawn dies mid-credentials (same workaround as
+   * regress-window-seams). */
+  g_set_prgname ("regress-webview-anchor");
   have_display = gtk_init_check ();
   g_test_add_func ("/regress/webview/position-reporter-rendered-box",
                    test_position_reporter_requires_rendered_box);
   g_test_add_func ("/regress/webview/home-wiring-uses-scroll-to-start",
                    test_home_wiring_uses_scroll_to_start);
+  g_test_add_func ("/regress/webview/dispose-before-filter-saved",
+                   test_dispose_before_filter_saved);
+  g_test_add_func ("/regress/webview/load-html-clears-stale-pending",
+                   test_load_html_clears_stale_pending);
   g_test_add_func ("/regress/webview/anchor-pick-intersecting",
                    test_anchor_pick_intersecting);
   g_test_add_func ("/regress/webview/restore-no-offscreen-chapter-jump",

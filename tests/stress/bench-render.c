@@ -28,7 +28,6 @@
 #include "fw-debug.h"
 #include "corpus-root.h"
 
-#include <gtk/gtk.h>
 #include <cairo.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,7 +106,6 @@ int
 main (int argc, char **argv)
 {
   fw_debug_init ();
-  gtk_init ();
 
   const char *path = NULL;
   int sample_count = DEFAULT_SAMPLE_COUNT;

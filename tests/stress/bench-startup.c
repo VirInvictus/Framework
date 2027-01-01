@@ -124,7 +124,8 @@ int
 main (int argc, char **argv)
 {
   fw_debug_init ();
-  gtk_init ();
+  if (!gtk_init_check ())
+    g_warning ("no display available; running headless");
 
   printf ("bench-startup: open-to-first-paint per sample\n");
   printf ("  %-46s  %-13s  %-14s  %s\n",
